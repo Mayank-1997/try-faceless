@@ -1,108 +1,129 @@
 # 🎬 AI Video Studio
 
 > **An autonomous AI-powered YouTube content studio.**
-> Give it a topic — it researches, writes, storyboards, generates every visual and voice asset, renders the final video, optimizes SEO, and publishes it to YouTube. End to end, with minimal human interaction.
+>
+> Give it a topic — it researches the web, writes the script, plans every scene, generates all visuals and voiceovers, renders the final video, writes SEO metadata, and publishes it to YouTube. **End to end. With minimal human interaction.**
 
 ---
 
-## ✨ What It Does
+## 🌟 What Is This?
 
-AI Video Studio is a **production-grade generative media platform** that turns a single topic or script into a complete, publish-ready long-form YouTube video. It orchestrates multiple specialized AI agents through a LangGraph state machine, tracks every token and dollar spent, persists everything in PostgreSQL, and renders cinema-quality output with FFmpeg.
+AI Video Studio is a **production-grade generative media platform** — think of it as hiring an entire YouTube production team that works while you sleep.
+
+Instead of a single AI call, it runs a **team of 40+ specialized AI agents** organized into pipelines, coordinated by a state-machine orchestrator, powered by a pluggable multi-provider AI layer, rendered frame-by-frame with FFmpeg, and monitored down to the last token and cent spent.
 
 ```
-Topic  →  Research  →  Script  →  Storyboard  →  Assets  →  Voice
-      →  Subtitles  →  Render  →  Thumbnail  →  SEO  →  Publish
+You type a topic ──► 🎬 Finished YouTube video (uploaded, SEO-optimized)
 ```
 
 ---
 
-## 🚀 The Pipeline — Step by Step
+## 🛤️ The Journey — How a Video Gets Made
 
-| # | Stage | What happens under the hood |
-|---|-------|------------------------------|
-| 1 | **🔍 Research** | 10+ LangGraph agents crawl sources, extract facts, identify keywords, pain points, and audience hooks → a validated `ResearchPackage` |
-| 2 | **✍️ Scripting** | 8 script agents write the hook, body, and CTA — with tone, pacing, and retention rules enforced by output validators and a quality evaluator |
-| 3 | **🎞️ Storyboard** | 9 storyboard agents break the script into scenes with narration, camera direction, lighting, transitions, and visual-type decisions |
-| 4 | **🧩 Scene Planning** | Storyboard package is compiled into `Scene` entities with durations and visual requirements |
-| 5 | **🖼️ Asset Generation** | Per-scene images/videos generated via provider-agnostic gateways (Imagen, Veo, stock, AI) with budget, concurrency, and health management |
-| 6 | **🗣️ Voice Generation** | TTS narration per scene (Google TTS / Edge TTS) synced to scene timing |
-| 7 | **💬 Subtitles** | SRT subtitle files generated and aligned from narration text |
-| 8 | **🎥 Rendering** | Multi-pass FFmpeg pipeline — timeline compilation, transitions, camera motion, image animation, audio mixing, subtitle burn-in → `final_video.mp4` |
-| 9 | **🖼️ Thumbnail** | Best scene frame selected/composited as the video thumbnail |
-| 10 | **📈 SEO** | AI-generated title, description, and tags optimized for discoverability |
-| 11 | **📤 Publishing** *(optional)* | YouTube Data API upload with scheduling, metadata engine, and publishing reports |
+This is what happens after you submit a topic. Every stage is a checkpointed, resumable, observable pipeline step:
 
-Every stage runs as a **Celery task**, checkpoints its state, persists results to PostgreSQL, and emits events — so workflows are resumable, observable, and crash-safe.
+```mermaid
+flowchart LR
+    A["💡<br/><b>You give a topic</b><br/><i>or an existing script</i>"] --> B
+    B["🔍<br/><b>Research Team</b><br/><i>10+ agents crawl sources,<br/>extract facts & hooks</i>"] --> C
+    C["✍️<br/><b>Scriptwriters</b><br/><i>8 agents craft hook,<br/>body & CTA</i>"] --> D
+    D["🎞️<br/><b>Directors</b><br/><i>9 agents plan scenes,<br/>camera & pacing</i>"] --> E
+    E["🖼️<br/><b>Art Department</b><br/><i>generate images &<br/>video clips per scene</i>"] --> F
+    F["🗣️<br/><b>Voice Team</b><br/><i>TTS narration synced<br/>to scene timing</i>"] --> G
+    G["💬<br/><b>Subtitlers</b><br/><i>SRT captions aligned<br/>to narration</i>"] --> H
+    H["🎥<br/><b>Editors</b><br/><i>FFmpeg renders the<br/>final video frame-by-frame</i>"] --> I
+    I["🖼️<br/><b>Thumbnail Artist</b><br/><i>picks the perfect<br/>thumbnail frame</i>"] --> J
+    J["📈<br/><b>SEO Specialist</b><br/><i>AI-written title,<br/>description & tags</i>"] --> K
+    K["📤<br/><b>Publisher</b><br/><i>uploads to YouTube<br/>(optional)</i>"]
+
+    style A fill:#1f4e78,color:#fff
+    style K fill:#187744,color:#fff
+```
+
+| Stage | What the AI actually does |
+|-------|---------------------------|
+| 🔍 **Research** | 10+ agents discover sources, verify facts, extract keywords, pain points, and audience hooks → a validated research package |
+| ✍️ **Scripting** | 8 agents write the hook, body, and call-to-action — tone, pacing, and retention rules enforced by validators and a quality scorer |
+| 🎞️ **Storyboard** | 9 agents decompose the script into scenes with narration, camera direction, lighting, transitions, and visual-type decisions |
+| 🧩 **Scene Planning** | Storyboard compiled into scene entities with durations and per-scene visual requirements |
+| 🖼️ **Asset Generation** | Per-scene images/videos via provider-agnostic gateways (Imagen, Veo, stock footage, generative AI) with budget caps, concurrency limits, and provider health monitoring |
+| 🗣️ **Voice** | TTS narration per scene (Google TTS / Edge TTS) timed to scene boundaries |
+| 💬 **Subtitles** | SRT files generated and aligned from narration text |
+| 🎥 **Rendering** | Multi-pass FFmpeg pipeline — timeline compilation, transitions, camera motion, Ken Burns image animation, audio mixing, subtitle burn-in → `final_video.mp4` |
+| 🖼️ **Thumbnail** | Best scene frame selected and composed as the video thumbnail |
+| 📈 **SEO** | AI-generated title, description, and tags optimized for YouTube discoverability |
+| 📤 **Publishing** | YouTube Data API upload with scheduling, metadata engine, and publishing reports |
 
 ---
 
-## 🏗️ Architecture
+## 🏗️ Under the Hood — System Architecture
 
-Built on **Clean Architecture + Domain-Driven Design**, with strict layer separation:
+The platform follows **Clean Architecture + Domain-Driven Design** with nine strict layers. Dependencies point inward only — domain logic never depends on infrastructure.
 
 ```mermaid
 flowchart TB
-    subgraph Client["🖥️ Client"]
-        FE["Next.js 14 Dashboard<br/>(TypeScript · Tailwind · Shadcn)"]
+    subgraph EXT["🌐 Outside World"]
+        FE["🖥️ Next.js Dashboard<br/><i>TypeScript · Tailwind · Shadcn UI</i>"]
+        YT["▶️ YouTube Data API"]
+        GEMINI["🧠 Google Gemini / Imagen / Veo / TTS"]
     end
 
-    subgraph API["⚡ FastAPI Backend"]
+    subgraph SYS["⚙️ AI Video Studio — FastAPI Backend"]
         direction TB
-        PRES["Presentation<br/>Routers · Auth · Middleware"]
-        APP["Application<br/>Services · DTOs · DI Container"]
-        DOMAIN["Domain<br/>Entities · Value Objects · Interfaces"]
-        PERSIST["Persistence<br/>SQLAlchemy · Repositories · Alembic"]
-        PRES --> APP --> DOMAIN
-        APP --> PERSIST
+
+        subgraph L1["Presentation Layer"]
+            API["REST API · JWT Auth · RBAC<br/>Middleware · Exception Handlers"]
+        end
+
+        subgraph L2["Application Layer"]
+            SVC["Services · DTOs · DI Container<br/>Cost Tracker · Token Tracker · Event Bus"]
+        end
+
+        subgraph L3["AI & Workflow Layer"]
+            WF["LangGraph Workflow Engine<br/><i>state machine · checkpoints · retries</i>"]
+            AG["Agent Framework<br/><i>prompt → generate → validate → score</i>"]
+            GW["AI Gateways<br/><i>LLM · Image · Video · Voice</i>"]
+            WF --> AG --> GW
+        end
+
+        subgraph L4["Media & Domain Layer"]
+            COMP["Composition Engine → FFmpeg Renderer"]
+            DOM["Domain Entities<br/><i>Project · Scene · Asset · Workflow · Job</i>"]
+        end
+
+        subgraph L5["Infrastructure Layer"]
+            DB[("PostgreSQL 16")]
+            CACHE[("Redis 7<br/><i>broker · cache · results</i>")]
+            CELERY["Celery Workers + Beat"]
+            STORE["Storage Gateway<br/><i>local FS / S3-ready</i>"]
+            OBS["Metrics · Audit · Correlation IDs"]
+        end
+
+        API --> SVC
+        SVC --> WF
+        SVC --> DOM
+        WF --> CELERY
+        COMP --> STORE
+        DOM --> DB
+        CELERY --> CACHE
     end
 
-    subgraph ORCH["🤖 Orchestration"]
-        LANG["LangGraph Workflow Engine<br/>State machine · Checkpoints · Retry policies"]
-        CELERY["Celery Workers + Beat<br/>Async task queue"]
-        LANG --> CELERY
-    end
-
-    subgraph AI["🧠 AI Layer"]
-        GW["Gateways<br/>LLM · Image · Video · Voice"]
-        PROV["Providers<br/>Gemini · Imagen · Veo · TTS"]
-        PROMPTS["Prompt Manager<br/>Versioned templates"]
-        GW --> PROV
-        GW --> PROMPTS
-    end
-
-    subgraph MEDIA["🎬 Media Pipeline"]
-        COMP["Composition Engine<br/>Timeline · Transitions · Audio Mix"]
-        FF["FFmpeg Renderer<br/>Multi-pass rendering"]
-        COMP --> FF
-    end
-
-    subgraph DATA["🗄️ Data & Infra"]
-        PG[("PostgreSQL 16<br/>Projects · Scenes · Assets · Jobs")]
-        RD[("Redis 7<br/>Broker · Cache · Results")]
-        ST["Storage Gateway<br/>Local FS / S3-ready"]
-        YT["YouTube Data API<br/>Publishing & Analytics"]
-    end
-
-    FE -->|REST / WebSocket| PRES
-    PRES --> APP
-    LANG --> APP
-    CELERY --> LANG
-    GW --> AI
-    COMP --> GW
-    FF --> ST
-    PERSIST --> PG
-    CELERY --> RD
-    APP --> YT
+    FE -->|HTTPS| API
+    GW -->|HTTPS| GEMINI
+    SVC -->|OAuth| YT
 ```
 
-### Key Design Decisions
+### 🧩 Core Architectural Decisions
 
-- **🔀 Provider-Agnostic AI Gateways** — Agents never call providers directly. `Agent → LLM Gateway → Provider Registry → Gemini`. Swap providers via config; automatic fallback, retries, and cost tracking included.
-- **📦 Strongly-Typed `WorkflowState`** — Every LangGraph node receives/returns a validated Pydantic model, not dicts. Type-safe, self-documenting pipeline state.
-- **🧩 Composable Agents** — Each AI agent runs a full lifecycle: *initialize → prompt → generate → validate output → quality-score → store artifacts → emit events*.
-- **💰 Cost & Token Observability** — Every LLM call, image, video second, and TTS character is metered per project/user/provider (`cost_records`, `token_usage_records`, `prompt_executions`).
-- **🔁 Resilient Execution** — Exponential-backoff retry policies, LangGraph checkpoints, Celery task retries, soft-deletes, and audit logging throughout.
-- **🧱 Extensible by Design** — Repository pattern, specification queries, Unit of Work, abstract storage/rendering gateways — S3, GCS, or new AI providers drop in without touching domain code.
+| Decision | Why it matters |
+|----------|----------------|
+| **🔀 Gateway Pattern for AI** | Agents never touch providers directly: `Agent → LLM Gateway → Provider Registry → Gemini`. Swap providers via config — no agent code changes. Automatic fallback, retries, and cost tracking built in. |
+| **📦 Strongly-typed `WorkflowState`** | Every pipeline node receives/returns a validated Pydantic model — not raw dicts. Type-safe, self-documenting, IDE-friendly orchestration state. |
+| **🧠 Composable Agent Lifecycle** | Each agent runs: *initialize → render prompt → call AI → validate output → quality-score → store artifacts → emit events*. Consistent, testable, observable. |
+| **💰 Cost & Token Observability** | Every LLM token, image, video-second, and TTS character is metered per project/user/provider — persisted in `cost_records`, `token_usage_records`, `prompt_executions`. |
+| **🔁 Resilience** | Exponential-backoff retry policies, LangGraph checkpoints, Celery retries, soft deletes, and immutable audit logs. Pipelines resume mid-flight after crashes. |
+| **🧱 Extensibility** | Repository pattern + specification queries + Unit of Work. S3, GCS, or a new AI provider drops in without touching domain code. |
+| **🔐 Security** | JWT auth, RBAC roles/permissions, API keys with scopes, session tracking, bcrypt passwords, and full audit logging from day one. |
 
 ---
 
@@ -110,14 +131,14 @@ flowchart TB
 
 | Layer | Technologies |
 |-------|-------------|
-| **Backend** | Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2 (async) |
-| **Orchestration** | LangGraph · Celery · Redis |
-| **AI Providers** | Google Gemini 2.5 · Imagen 3 · Veo · Google/Edge TTS |
-| **Video** | FFmpeg (multi-pass composition pipeline) |
-| **Database** | PostgreSQL 16 · Alembic migrations |
+| **Backend** | Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2 (async/asyncpg) |
+| **Orchestration** | LangGraph state machines · Celery workers/beat · Redis broker |
+| **AI Providers** | Google Gemini 2.5 Pro/Flash · Imagen 3 · Veo · Google TTS · Edge TTS |
+| **Video** | FFmpeg — custom multi-pass composition pipeline |
+| **Database** | PostgreSQL 16 · Alembic migrations · 15+ domain tables |
 | **Frontend** | Next.js 14 (App Router) · React 18 · TypeScript · Tailwind · pnpm monorepo |
-| **Infra** | Docker Compose · Local/S3 storage abstraction |
-| **Auth** | JWT · RBAC · API keys · Sessions · Audit logging |
+| **Infra** | Docker Compose · local/S3 storage abstraction |
+| **Auth** | JWT · RBAC · API keys · sessions · audit logging |
 
 ---
 
@@ -127,26 +148,29 @@ flowchart TB
 youtube_automation/
 ├── backend/
 │   ├── src/
-│   │   ├── ai/              # LangGraph agent graphs (research, script,
-│   │   │                    #   storyboard) + LLM/image/video/voice gateways
-│   │   ├── application/     # DI container, services, DTOs, cost/token trackers
-│   │   ├── composition/     # FFmpeg video composition (builder, pipeline, renderer)
-│   │   ├── core/            # Config, enums, interfaces, exceptions
-│   │   ├── domain/          # Entities & repository contracts (DDD)
-│   │   ├── generation/      # Asset manifest & generation executor
-│   │   ├── infrastructure/  # Celery tasks, DB engine, storage gateway
-│   │   ├── persistence/     # SQLAlchemy models & repositories, Alembic
-│   │   ├── presentation/    # FastAPI routers & middleware
-│   │   └── workflow/        # WorkflowEngine, state, graph builder
-│   ├── prompts/             # Versioned LLM prompt templates
-│   ├── alembic/             # Database migrations
-│   └── tests/               # Unit, integration & API tests
+│   │   ├── ai/                  # 🧠 LangGraph agent graphs
+│   │   │   ├── agents/          #   research (10+), script (8), storyboard (9)
+│   │   │   ├── gateway/         #   LLM · Image · Video · Voice gateways
+│   │   │   └── providers/       #   Gemini · Imagen · Veo · TTS implementations
+│   │   ├── application/         # ⚙️ DI container, services, DTOs,
+│   │   │                        #    cost/token trackers, event bus
+│   │   ├── composition/         # 🎬 FFmpeg pipeline (builder, renderer, timeline)
+│   │   ├── core/                # 🔧 Config, enums, interfaces, exceptions
+│   │   ├── domain/              # 📦 Entities & repository contracts (DDD)
+│   │   ├── generation/          # 🖼️ Asset manifest & generation executor
+│   │   ├── infrastructure/      # 🗄️ Celery tasks, DB engine, storage gateway
+│   │   ├── persistence/         # 💾 SQLAlchemy models, repositories, Alembic
+│   │   ├── presentation/        # 🌐 FastAPI routers & middleware
+│   │   └── workflow/            # 🤖 WorkflowEngine, state, graph builder
+│   ├── prompts/                 # 📝 Versioned LLM prompt templates
+│   ├── alembic/                 # Database migrations
+│   └── tests/                   # ✅ 1,600+ unit/integration tests
 ├── frontend/
-│   ├── apps/web/            # Next.js dashboard
-│   └── packages/            # platform-sdk, platform-kernel, icons
-├── docs/                    # Deep-dive architecture docs per subsystem
-├── storage/                 # Generated projects, assets & outputs
-└── docker-compose.yml
+│   ├── apps/web/                # 📊 Next.js dashboard
+│   └── packages/                # platform-sdk · platform-kernel · icons
+├── docs/                        # 📚 Deep-dive docs per subsystem
+├── storage/                     # Generated projects, assets & outputs
+└── docker-compose.yml           # 🐳 One-command full stack
 ```
 
 ---
@@ -157,18 +181,18 @@ youtube_automation/
 # 1. Configure environment
 cp .env.example .env          # add GEMINI_API_KEY, YouTube credentials, etc.
 
-# 2. Launch the full stack (API + workers + DB + Redis + Web)
+# 2. Launch the full stack — API + workers + DB + Redis + Web UI
 docker compose up -d
 
 # 3. Apply database migrations
 docker compose exec api alembic upgrade head
 
-# → API:      http://localhost:8000/docs
-# → Frontend: http://localhost:3000
+# → API docs:    http://localhost:8000/docs
+# → Dashboard:   http://localhost:3000
 ```
 
 <details>
-<summary><b>Local debug mode</b> (FastAPI + Celery on host, Postgres/Redis in Docker)</summary>
+<summary><b>🛠️ Local debug mode</b> — FastAPI + Celery on host, Postgres/Redis in Docker</summary>
 
 ```powershell
 docker compose up -d postgres redis
@@ -181,7 +205,7 @@ docker compose stop api celery_worker celery_beat
 cd backend && uvicorn src.presentation.main:app --reload
 ```
 
-See [AGENTS.md](AGENTS.md) for the full debugging guide and [docs/](docs/) for per-subsystem architecture deep dives.
+Full debugging guide in [AGENTS.md](AGENTS.md).
 </details>
 
 ---
@@ -190,27 +214,31 @@ See [AGENTS.md](AGENTS.md) for the full debugging guide and [docs/](docs/) for p
 
 | Metric | Value |
 |--------|-------|
-| AI agents across pipelines | **40+** specialized agents |
-| Workflow steps per video | **11** orchestrated stages |
-| Test coverage areas | **1,000+ unit tests** |
-| Architecture layers | **9** (Clean Architecture + DDD) |
-| AI providers supported | **6+** (registry-based, pluggable) |
-| Cost dimensions tracked | Tokens · USD · latency · per-provider |
+| 🤖 Specialized AI agents | **40+** across research, script, storyboard & generation |
+| 🎬 Pipeline stages per video | **11** checkpointed, resumable steps |
+| ✅ Automated tests | **1,650+** (verified via `pytest --collect-only`) |
+| 🧱 Architecture layers | **9** — Clean Architecture + DDD |
+| 🔌 AI providers | **6+** — pluggable via registry |
+| 💰 Cost dimensions tracked | Tokens · USD · latency · per-provider |
+| 🗄️ Domain tables | **15+** with full migration history |
 
 ---
 
 ## 📚 Documentation
 
-- [Architecture Overview](docs/architecture.md) — layers, gateways, sequences
-- [Database Schema](docs/DATABASE_SCHEMA.md) — full ERD & table reference
-- [Composition Pipeline](docs/composition_architecture.md) — FFmpeg rendering
-- [Storyboard System](docs/storyboard_architecture.md) — scene-planning agents
-- [Orchestration](docs/orchestration_architecture.md) — LangGraph engine
-- [Generation Platform](docs/generation_architecture.md) — asset generation
-- [Workflow Pipeline](WORKFLOW_ARCHITECTURE.md) — end-to-end task flow
+| Doc | Contents |
+|-----|----------|
+| [Architecture](docs/architecture.md) | Layers, gateways, class & sequence diagrams |
+| [Database Schema](docs/DATABASE_SCHEMA.md) | Full ERD & table reference |
+| [Composition Pipeline](docs/composition_architecture.md) | FFmpeg rendering deep dive |
+| [Storyboard System](docs/storyboard_architecture.md) | Scene-planning agent details |
+| [Orchestration](docs/orchestration_architecture.md) | LangGraph engine internals |
+| [Generation Platform](docs/generation_architecture.md) | Asset generation strategies |
+| [Workflow Pipeline](WORKFLOW_ARCHITECTURE.md) | End-to-end Celery task flow |
+| [AGENTS.md](AGENTS.md) | Developer onboarding & debugging guide |
 
 ---
 
 <p align="center">
-  <b>Built with ❤️ — FastAPI · LangGraph · Celery · FFmpeg · Gemini</b>
+  <b>⚡ FastAPI · 🧠 LangGraph · 🐍 Celery · 🎬 FFmpeg · 💎 Gemini</b>
 </p>

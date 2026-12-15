@@ -1,6 +1,6 @@
 """Offline end-to-end check of the Veo video pipeline.
 
-Exercises the Veo code path against a previously generated
+Exercises the new Veo code path against a previously generated
 ``workflow_state.json`` WITHOUT calling the Veo API:
 
     storyboard_package  ->  per-scene Veo prompt + 4/6/8s clip plan

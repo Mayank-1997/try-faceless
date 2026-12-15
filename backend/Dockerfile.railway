@@ -18,6 +18,8 @@ WORKDIR /app
 
 # Build context is the REPO ROOT (Railway default), so paths are backend/-prefixed.
 COPY backend/pyproject.toml ./
+# Cache bust: force pip install to run on every build
+ARG CACHE_BUST=2026-12-15
 RUN pip install --upgrade pip && pip install -e ".[dev]"
 
 COPY backend/ ./

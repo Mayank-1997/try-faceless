@@ -18,6 +18,7 @@ env/
 .env
 .env.local
 .env.*.local
+.env.railway  # Railway production template (contains placeholders, but keep out of git for safety)
 
 # IDE
 .vscode/

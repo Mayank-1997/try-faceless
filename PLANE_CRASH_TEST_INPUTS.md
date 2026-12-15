@@ -266,3 +266,118 @@ No camera cuts, no cockpit POV, no cartoon or video-game textures, no slow motio
 | **Total composed prompt sent to Kling** | **2238 / 3072** |
 
 - **12s generation cost** (Kling v3 Standard, audio on): `12s × $0.126 = $1.51`
+
+---
+
+# Video 2b — 12s retention rewrite (Facebook length, high hook)
+
+Facebook in-stream / Reels bonus typically needs **>10s**. Keep **Target Duration = 12**. Do **not** shorten. The last 11s upload failed because 0–2s was a pretty landscape and 5–8s was empty sky. Spend the extra seconds on a **failed recovery over the highway**, then a **second-drop dive**.
+
+## Why the last upload dropped at 0:02
+
+| Time in old clip | What viewers saw | What Facebook did |
+|---|---|---|
+| 0–2s | Tiny plane over a bay / pier | Biggest swipe — looks like travel B-roll |
+| 2–5s | Fire finally readable | Too late |
+| 5–8s | Plane in empty blue sky | Steady bleed (matches 7s avg watch) |
+| 9–11s | Highway dive (best frames) | ~2/3 already gone |
+
+Caption *“trying to land / will it land safely”* also lied — the jet never attempted a landing.
+
+## 12s dramatic beat map (ground stays in frame)
+
+| Time | Dramatic job | Must be on screen |
+|---|---|---|
+| **0.0s** | Instant hook | Jet **already huge**, low over **highway + cars**, fire obvious, people looking up |
+| **0–2s** | “This is happening NOW” | Closing on camera, flames growing, cars/pier still in the bottom third |
+| **2–5s** | Near-miss + **failed climb** | Belly/fire fill the frame **but it is still over the road** — not climbing into empty sky. Cars brake. |
+| **5–8s** | Second hook / reversal | Nose drops. Viewers who stayed for the pass now see it is **coming back down at the same highway**. |
+| **8–12s** | Payoff | Steep dive, jet growing, shadow on the hill, traffic still visible, **cut 1s before impact** |
+
+The extra seconds vs an 8s cut are the reversal (failed climb → falling back toward the cars). That is what makes people stay through 0:10.
+
+## UI Inputs — Kling, 1 beat, **Target Duration 12**, 9:16
+
+## Description
+
+```text
+Photorealistic 9:16 vertical phone-witness aviation emergency, real-time, one continuous 12-second shot. Frame one already shows a huge burning twin-aisle airliner impossibly low over a crowded coastal highway and beach, engines on fire. It screams past the camera in a failed climb, then dives at the same highway. Ground, cars and people stay in frame the whole time. Cut one second before impact.
+```
+
+## Fixed subject and setting
+
+```text
+Same white twin-aisle airliner, dark tail fin, two engines streaming orange flame and thick black smoke; same sunny coastal highway with moving cars, green hills, beach, pier and bystanders always visible in the lower third.
+```
+
+## Beat 1 — Scene
+
+```text
+First frame is already the emergency: a large white twin-aisle passenger airliner fills the upper half of the vertical phone frame, impossibly low over a sunny coastal highway packed with cars, a beach and a wooden pier in the lower third. Two engines are fully engulfed in bright orange flame with heavy black smoke. Clear midday light. People on the roadside look up. No empty sky, no distant speck, no establishing landscape.
+```
+
+## Beat 1 — Camera
+
+```text
+Handheld bystander at roadside eye-level, slightly below the jet. One continuous shot, slight shake. Whip-pan with the closing aircraft, keep cars, the pier or the hillside in the bottom third at every moment, then tilt down with the dive so the highway stays readable. Never crane into empty blue sky.
+```
+
+## Beat 1 — Action
+
+Kling does **not** honor `0-2s:` clocks. A 12s job is one `text-to-video` call with `duration="12"`. Write causal order (`FIRST` / `THEN` / `FINALLY`), not timestamps.
+
+```text
+FIRST: the burning jet is already huge and closing over the coastal highway, fire obvious, cars and the pier in the lower third, bystanders flinch. THEN it blasts overhead in a failed pull-up — belly and fire fill the frame but the jet stays over the road, cars brake, smoke drags across the hill. THEN the nose drops and it falls toward the SAME highway, shadow racing over traffic. FINALLY a steep dive, the airliner growing to fill the frame, cut one second before impact. Never climb into empty sky. No landing, no explosion.
+```
+
+## Beat 1 — Ending
+
+```text
+(Leave empty)
+```
+
+## Beat 1 — Visual style
+
+```text
+Photorealistic smartphone witness footage, 9:16, 30fps, harsh daylight, heat shimmer on burning engines, heavy jet inertia, slight handheld shake. Looks filmed by a bystander, not a movie camera.
+```
+
+## Beat 1 — Audio
+
+```text
+Terrified bystander screaming from frame zero, deafening burning jet howl, fire roar, violent wind blast on the pass, car horns and highway noise. No music, no narration.
+```
+
+## Beat 1 — Continuity / Avoid in this clip
+
+```text
+(Leave empty)
+```
+
+## Avoid
+
+```text
+No wide pretty ocean opener, no tiny distant plane, no 3+ seconds of empty blue sky, no successful climb-out, no landing, no explosion, no wreckage, no bodies, no cockpit POV, no cuts, no text, no watermarks, no game look, no slow motion.
+```
+
+## Prompt budget
+
+| Field | Chars |
+|---|---|
+| Description | 399 |
+| Fixed subject and setting | 224 |
+| Beat 1 (composed sections) | 1624 |
+| Avoid | 238 |
+| **Total composed prompt** | **2485 / 3072** |
+
+- **12s generation cost** (Kling v3 Standard, audio on): `12s × $0.126 = $1.51`
+
+## Caption for Facebook (must match the video)
+
+Do **not** write “trying to land” — this clip never lands.
+
+```text
+This burning jet is seconds from the highway. Would you still be standing here?
+```
+
+Reject the generation if: (1) first frame is a wide bay with a tiny plane, (2) any stretch of empty blue sky with no ground, (3) the dive starts after 9s. Regenerate rather than posting.

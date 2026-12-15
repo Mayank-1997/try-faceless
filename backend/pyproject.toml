@@ -26,7 +26,7 @@ dependencies = [
 
     # --- Cache & Task Queue ---
     "redis>=6.1.0,<7.0",  # Celery Redis transport requires redis-py >= 6.1.0
-    "celery[redis]>=5.4.0,<5.5",
+    "celery>=5.4.0,<5.5",  # Install without [redis] extra to avoid version conflict
     "flower>=2.0.0,<3.0",
 
     # --- Validation & Settings ---

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -49,6 +49,7 @@ def _bare_langfuse_client() -> LangfuseClient:
     client._logger = get_logger("test_langfuse")
     client.enabled = True
     client._client = MagicMock()
+    client._open_traces = {}
     return client
 
 
@@ -124,10 +125,11 @@ class TestPromptExecutorParentTrace:
 
 
 class TestLangfuseClientSpan:
-    def test_span_creates_timestamped_span_inside_trace(self):
+    def test_span_creates_span_inside_trace(self):
         lf = _bare_langfuse_client()
-        trace_handle = MagicMock()
-        lf._client.trace = MagicMock(return_value=trace_handle)
+        observation = MagicMock()
+        observation.id = "obs-1"
+        lf._client.start_observation = MagicMock(return_value=observation)
 
         start = datetime(2026, 9, 6, 12, 0, 0, tzinfo=UTC)
         end = datetime(2026, 9, 6, 12, 0, 3, tzinfo=UTC)
@@ -139,34 +141,47 @@ class TestLangfuseClientSpan:
             metadata={"project_id": "p-1"},
         )
 
-        assert span_id is not None
-        lf._client.trace.assert_called_once_with(id="wf-trace-1")
-        trace_handle.span.assert_called_once()
-        kwargs = trace_handle.span.call_args.kwargs
+        assert span_id == "obs-1"
+        lf._client.start_observation.assert_called_once()
+        kwargs = lf._client.start_observation.call_args.kwargs
+        # Non-hex trace ids are normalised to a valid 32-char hex id
+        assert len(kwargs["trace_context"]["trace_id"]) == 32
         assert kwargs["name"] == "step: asset_generation"
-        assert kwargs["start_time"] == start
-        assert kwargs["end_time"] == end
+        assert kwargs["as_type"] == "span"
         assert kwargs["metadata"] == {"project_id": "p-1"}
+        observation.end.assert_called_once()
 
     def test_span_disabled_client_is_noop(self):
         lf = _bare_langfuse_client()
         lf.enabled = False
         assert lf.span(trace_id="t", name="n") is None
-        lf._client.trace.assert_not_called()
+        lf._client.start_observation.assert_not_called()
 
     def test_start_trace_passes_session_and_user(self):
         lf = _bare_langfuse_client()
-        lf.start_trace(
-            name="workflow: Island Survival",
+        lf._client.create_trace_id = MagicMock(return_value="a" * 32)
+        with patch("langfuse.propagate_attributes") as propagate:
+            propagate.return_value.__enter__ = MagicMock()
+            propagate.return_value.__exit__ = MagicMock(return_value=False)
+            trace_id = lf.start_trace(
+                name="workflow: Island Survival",
+                user_id="user-1",
+                session_id="wf-42",
+                metadata={"trigger": "ui"},
+            )
+
+        assert trace_id == "a" * 32
+        propagate.assert_called_once_with(
             user_id="user-1",
             session_id="wf-42",
+            trace_name="workflow: Island Survival",
             metadata={"trigger": "ui"},
         )
-        lf._client.trace.assert_called_once()
-        kwargs = lf._client.trace.call_args.kwargs
+        lf._client.start_observation.assert_called_once()
+        kwargs = lf._client.start_observation.call_args.kwargs
         assert kwargs["name"] == "workflow: Island Survival"
-        assert kwargs["user_id"] == "user-1"
-        assert kwargs["session_id"] == "wf-42"
+        assert kwargs["as_type"] == "span"
+        assert kwargs["trace_context"] == {"trace_id": "a" * 32}
 
 
 class TestAgentPropagation:

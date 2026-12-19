@@ -1372,6 +1372,16 @@ async def _concat_video_clips(
         uniform = dims[0] is not None and all(d == dims[0] for d in dims)
         has_audio = await _probe_video_has_audio(clip_paths[0])
         clip_info = [await _probe_video_stream_info(p) for p in clip_paths]
+        # For a single clip there is nothing to concatenate — feed the file
+        # to ffmpeg directly.  The concat demuxer is only needed for 2+ clips,
+        # and it mishandles some MP4 timebases (e.g. Kling's 1/12288), which
+        # produced 0 output frames on ffmpeg 7.1.
+        single_input = len(clip_paths) == 1
+        input_args = (
+            ["-i", clip_paths[0]]
+            if single_input
+            else ["-f", "concat", "-safe", "0", "-i", list_path]
+        )
         proc = None
         stderr = b""
 
@@ -1396,7 +1406,7 @@ async def _concat_video_clips(
                 video_filter += f",trim=duration={target_duration},setpts=PTS-STARTPTS"
             args = [
                 "ffmpeg", "-y",
-                "-f", "concat", "-safe", "0", "-i", list_path,
+                *input_args,
                 "-map", "0:v:0",
                 "-vf", video_filter,
                 "-c:v", "libx264", "-preset", "fast", "-crf", "18",
@@ -1688,7 +1698,44 @@ async def _generate_direct_scene_video(
     model = ""
     prompt_history: list[str] = []
 
-    for clip_index, segment_seconds in enumerate(clip_durations):
+    # Checkpoint: if a previous attempt generated (and paid for) the clip but
+    # failed afterwards — e.g. in concat or a later step — reuse the stored
+    # bytes instead of paying for a new Kling/Veo generation.
+    import json as _json
+
+    checkpoint_key = f"projects/{project.id}/videos/scene_{sp.scene_number}_raw.mp4"
+    checkpoint_meta_key = f"{checkpoint_key}.json"
+    checkpoint_loaded = False
+    try:
+        if await container.storage_gateway.exists(checkpoint_key):
+            meta = _json.loads(
+                (await container.storage_gateway.download(checkpoint_meta_key)).decode("utf-8")
+            )
+            if meta.get("prompt") == prompt:
+                latest_video = await container.storage_gateway.download(checkpoint_key)
+                total_cost = float(meta.get("cost_usd") or 0.0)
+                total_latency_ms = float(meta.get("latency_ms") or 0.0)
+                provider_name = meta.get("provider") or provider_name
+                model = meta.get("model") or ""
+                prompt_history = meta.get("prompt_history") or [prompt]
+                checkpoint_loaded = True
+                _logger.info(
+                    "direct_video_checkpoint_reused",
+                    scene_number=sp.scene_number,
+                    video_size_bytes=len(latest_video),
+                    cost_usd=total_cost,
+                )
+    except Exception as exc:
+        _logger.warning(
+            "direct_video_checkpoint_load_failed",
+            scene_number=sp.scene_number,
+            error=str(exc),
+        )
+        checkpoint_loaded = False
+        latest_video = b""
+
+    clip_plan = [] if checkpoint_loaded else enumerate(clip_durations)
+    for clip_index, segment_seconds in clip_plan:
         clip_prompt = direct_clip_prompt(
             prompt,
             shared_context,
@@ -1784,6 +1831,32 @@ async def _generate_direct_scene_video(
 
     if not latest_video:
         raise RuntimeError("Veo direct cinematic generation returned no video")
+
+    if not checkpoint_loaded:
+        try:
+            await container.storage_gateway.upload(
+                latest_video, checkpoint_key, content_type="video/mp4"
+            )
+            await container.storage_gateway.upload(
+                _json.dumps({
+                    "prompt": prompt,
+                    "cost_usd": total_cost,
+                    "latency_ms": total_latency_ms,
+                    "provider": provider_name,
+                    "model": model,
+                    "prompt_history": prompt_history,
+                    "clip_durations": clip_durations,
+                }).encode("utf-8"),
+                checkpoint_meta_key,
+                content_type="application/json",
+            )
+        except Exception as exc:
+            _logger.warning(
+                "direct_video_checkpoint_save_failed",
+                scene_number=sp.scene_number,
+                error=str(exc),
+            )
+
     video_bytes = await _concat_video_clips(
         [latest_video],
         width=out_w,
@@ -1828,6 +1901,11 @@ async def _generate_direct_scene_video(
     scene.duration_seconds = target_duration
     scene.visual_type = VisualType.AI_VIDEO
     await service._scene_repo.update(scene)
+    try:
+        await container.storage_gateway.delete(checkpoint_key)
+        await container.storage_gateway.delete(checkpoint_meta_key)
+    except Exception:
+        pass
     _logger.info(
         "video_asset_generated",
         scene_number=sp.scene_number,

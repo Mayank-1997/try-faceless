@@ -199,11 +199,13 @@ async def retry_step(
     user: dict = Depends(require_authentication),
     service: ProjectService = Depends(_get_project_service),
 ):
-    """Retry the current workflow step."""
+    """Resume a failed workflow from the step that failed."""
     _logger.info("endpoint_retry_step", project_id=str(project_id), user_id=user.get("id"))
     result = await service.retry_step(project_id)
     await service._session.commit()
     _logger.info("endpoint_retry_step_done", project_id=str(project_id), step=result.current_step, retry_count=result.retry_count)
+    from src.infrastructure.tasks.workflow_tasks import execute_workflow_task
+    execute_workflow_task.delay(str(project_id), str(result.id))
     return result
 
 

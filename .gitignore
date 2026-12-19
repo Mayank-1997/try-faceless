@@ -66,3 +66,6 @@ nul
 .tmp_frames/
 *.zip
 test_download.zip
+
+# TypeScript incremental build cache
+*.tsbuildinfo

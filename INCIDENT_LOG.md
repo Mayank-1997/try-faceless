@@ -89,6 +89,42 @@ validate decodability at the boundary — cheapest definitive check wins.
 Also: enrich error messages with input metadata; `stderr[-600:]` alone was
 undiagnosable.
 
+## 3b. `veo clip concat failed` ROUND 2 — healthy file, ffmpeg concat demuxer bug
+
+**Symptom:** Same error after deploying the round-1 fix — but this time the new
+diagnostics showed `[clip0:codec=h264,dur=10.04,frames=241]` — a **perfectly
+healthy clip** that also passed `_mp4_has_decodable_frame` validation.
+
+**Investigation:**
+- Downloaded the exact same fal request (`01a28bd6-...`) — byte-identical
+  size (15,259,868), healthy h264/241 frames, concat works locally on
+  ffmpeg 9.1.
+- Railway runs **ffmpeg 7.1.6** (Debian 13, rebuilt image) vs local 9.1.
+- ffmpeg sat at `frame=0 fps=0.0` for ~22s then produced empty output —
+  classic timestamp/filtergraph stall, not a decode failure.
+
+**Root cause:** The `-f concat` **demuxer** mishandles Kling MP4s' unusual
+timebase (`1/12288`) on ffmpeg 7.1 — packets get broken PTS, the `fps`/`trim`
+filter chain drops everything → 0 frames. For a SINGLE clip the demuxer is
+pure overhead anyway; it only exists for multi-clip stitching.
+
+**Fix:**
+1. `workflow_tasks.py` — single-clip path now feeds `-i clip_00.mp4`
+   directly, bypassing the concat demuxer entirely. Demuxer still used for
+   genuine multi-clip concatenation.
+2. `kling.py` `_concat_mp4` (extension path) — replaced demuxer with the
+   `concat` **filter** (`concat=n=2:v=1:a=1`), which handles timestamps
+   correctly; added audio-stream detection so clips without audio don't
+   break the filter graph.
+
+**Verified:** `_concat_mp4` on two real Kling clips → 25.08s valid output.
+
+**Takeaway:** When the same input works on ffmpeg 9.1 but produces 0 frames
+on 7.1, suspect demuxer/filter regressions — and question whether the
+abstraction (concat demuxer for ONE file) was needed at all. Also: pinning
+down ffmpeg version in the Docker image would have prevented this class of
+"works locally, fails in prod" drift.
+
 ---
 
 ## 4. `PendingRollbackError` crash after workflow failure (DB connection died)
@@ -183,6 +219,65 @@ only run if `narration_text` is in metadata). Storyboard is replaced by
 
 **Takeaway:** Log visibility ≠ work done. When a step "completes" in seconds
 that should take minutes, check for skip flags before investigating hangs.
+
+---
+
+## 8. Workflow retry endpoint was a no-op — no way to resume failed runs
+
+**Symptom:** Workflow failed at `asset_generation`; user needed to resume from
+that step but UI had no button and retry appeared unsupported.
+
+**Root causes (three layers):**
+1. `POST /workflow/retry` called `workflow.retry()` (status → RUNNING) but
+   **never dispatched the Celery task** — workflow would sit "running" forever.
+2. `retry_step` used `get_active_workflow`, which only returns
+   PENDING/RUNNING/PAUSED — **FAILED workflows were invisible** to it.
+3. Even if dispatched, the runner's loop always *advances* `current_step`
+   before executing — re-running with `current_step=ASSET_GENERATION` would
+   skip the failed step and jump to voice generation.
+4. UI only rendered Retry for `pending/running/paused` — failed workflows
+   showed no button at all.
+
+**Fix:**
+- `project_service.retry_step`: uses `get_latest_workflow`, rejects
+  PENDING/RUNNING/COMPLETED, **rewinds `current_step` one step** in
+  `_STEP_ORDER` so the next advance lands back on the failed step, syncs
+  project status, then the router dispatches `execute_workflow_task.delay()`
+  (same pattern as `/workflow/start`).
+- Frontend `page.tsx`: "Resume from failed step" button + failure_reason
+  display for `failed`/`cancelled` workflows.
+
+**Caveats documented for user:** resume re-runs the failed step → asset
+-generation bills a new Kling call (~$1.26); scene_planning does NOT re-run
+(no duplicate scenes); skipped steps in direct-cinematic are no-ops anyway.
+
+**Takeaway:** A status-flag flip is not a retry — a real retry must rewind
+the execution cursor AND re-dispatch the worker. Check all three layers
+(service logic, task dispatch, UI gating) before claiming a feature works.
+
+---
+
+## 9. Paid-generation checkpointing (cost protection on retry)
+
+**Problem:** Every workflow retry re-ran `asset_generation` → new Kling/Veo
+call → new bill (~$1.26/clip), even when the expensive generation had already
+succeeded and only a cheap post-step (concat/render) failed.
+
+**Fix:** `_generate_direct_scene_video` now checkpoints the raw generated MP4
+to storage (`projects/{id}/videos/scene_{n}_raw.mp4` + `_raw.json` sidecar
+with prompt/cost/model/prompt_history) **after generation, before concat**.
+On re-entry, if a checkpoint exists and its prompt matches, the generation
+loop is skipped entirely — concat/render reuse the paid bytes. Checkpoint is
+deleted after the asset is successfully saved, so future workflows can't
+reuse stale clips (scene numbers collide across runs).
+
+**Verified feasibility:** `result.output` already holds the full MP4 bytes
+in memory — no extra download needed; `storage_gateway.upload/download/
+delete/exists` already existed.
+
+**Takeaway:** For pipelines with paid external calls, checkpoint *immediately
+after* the paid step and *before* the first fallible local step — retries
+should resume at the cheapest possible point, not re-pay upstream costs.
 
 ---
 

@@ -345,7 +345,7 @@ export default function ProjectDetailPage() {
     onError: (err) => addToast({ title: 'Failed to advance', description: err.message, variant: 'error' }),
   })
   const retryStep = useRetryStep({
-    onSuccess: () => addToast({ title: 'Step retry started', variant: 'info' }),
+    onSuccess: () => addToast({ title: 'Workflow resumed', variant: 'info' }),
     onError: (err) => addToast({ title: 'Failed to retry', description: err.message, variant: 'error' }),
   })
   const deleteProject = useDeleteProject({
@@ -653,6 +653,22 @@ export default function ProjectDetailPage() {
                 >
                   <RotateCcw className="mr-2 h-4 w-4" />
                   {retryStep.isPending ? 'Retrying...' : 'Retry Step'}
+                </Button>
+              </div>
+            )}
+            {(workflow.status === 'failed' || workflow.status === 'cancelled') && (
+              <div className="mt-4 space-y-2">
+                {workflow.failure_reason && (
+                  <p className="text-xs text-[var(--fg-muted)]">
+                    Failure: {workflow.failure_reason}
+                  </p>
+                )}
+                <Button
+                  onClick={() => retryStep.mutate(projectId)}
+                  disabled={retryStep.isPending}
+                >
+                  <RotateCcw className="mr-2 h-4 w-4" />
+                  {retryStep.isPending ? 'Resuming...' : 'Resume from failed step'}
                 </Button>
               </div>
             )}

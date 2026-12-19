@@ -67,42 +67,68 @@ def quantize_kling_duration(seconds: float) -> int:
     return max(_KLING_MIN_SECONDS, min(_KLING_MAX_SECONDS, round(float(seconds))))
 
 
+def _mp4_stream_layout(path: Path) -> tuple[bool, bool]:
+    """Return (has_video, has_audio) for an MP4 via ffprobe."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0", str(path),
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True, True
+    if proc.returncode != 0:
+        return True, True
+    types = set(proc.stdout.decode().split())
+    return "video" in types, "audio" in types
+
+
 def _concat_mp4(first: bytes, second: bytes) -> bytes:
     """Concatenate two MP4 clips with FFmpeg and return the combined bytes.
 
-    Both clips come from the same model at identical settings, so a
-    stream-copy concat is attempted first; if the container streams are
-    incompatible it falls back to a re-encode.
+    Uses the ``concat`` filter rather than the ``concat`` demuxer: the
+    demuxer mishandles Kling's unusual timebase (1/12288) on ffmpeg 7.1,
+    producing zero output frames.  Both clips come from the same model at
+    identical settings, so a single re-encode is sufficient.
     """
     with tempfile.TemporaryDirectory(prefix="kling_concat_") as tmp:
         tmp_dir = Path(tmp)
         a_path = tmp_dir / "a.mp4"
         b_path = tmp_dir / "b.mp4"
         out_path = tmp_dir / "out.mp4"
-        list_path = tmp_dir / "list.txt"
         a_path.write_bytes(first)
         b_path.write_bytes(second)
-        list_path.write_text(f"file 'a.mp4'\nfile 'b.mp4'\n")
 
-        copy_cmd = [
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-            "-i", str(list_path), "-c", "copy", str(out_path),
+        a_has_audio = _mp4_stream_layout(a_path)[1]
+        b_has_audio = _mp4_stream_layout(b_path)[1]
+        has_audio = a_has_audio and b_has_audio
+        streams = "[0:v:0][0:a:0][1:v:0][1:a:0]" if has_audio else "[0:v:0][1:v:0]"
+        filter_complex = (
+            f"{streams}concat=n=2:v=1:a={1 if has_audio else 0}[v]"
+            + ("[a]" if has_audio else "")
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(a_path), "-i", str(b_path),
+            "-filter_complex", filter_complex,
+            "-map", "[v]",
         ]
-        proc = subprocess.run(copy_cmd, capture_output=True)
-        if proc.returncode != 0 or not out_path.exists():
-            encode_cmd = [
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                "-i", str(list_path),
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                "-c:a", "aac", "-b:a", "128k",
-                str(out_path),
-            ]
-            proc = subprocess.run(encode_cmd, capture_output=True)
-            if proc.returncode != 0 or not out_path.exists():
-                raise AIProviderError(
-                    AIProvider.KLING.value,
-                    f"FFmpeg concat failed: {proc.stderr.decode(errors='replace')[-500:]}",
-                )
+        if has_audio:
+            cmd += ["-map", "[a]"]
+        cmd += [
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-c:a", "aac", "-b:a", "128k",
+            str(out_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise AIProviderError(
+                AIProvider.KLING.value,
+                f"FFmpeg concat failed: {proc.stderr.decode(errors='replace')[-500:]}",
+            )
         return out_path.read_bytes()
 
 

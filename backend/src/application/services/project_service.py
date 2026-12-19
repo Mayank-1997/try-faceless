@@ -337,17 +337,63 @@ class ProjectService:
         return workflow_to_response(workflow)
 
     async def retry_step(self, project_id: UUID) -> WorkflowResponse:
-        """Retry the current workflow step."""
+        """Resume a failed/cancelled workflow from the step that failed.
+
+        The runner's loop always advances ``current_step`` before executing
+        it, so the stored step is rewound by one — the next advance lands
+        back on the step that failed and re-executes it.
+        """
         self._logger.info("retry_step_called", project_id=str(project_id))
-        workflow = await self._workflow_repo.get_active_workflow(project_id)
+        workflow = await self._workflow_repo.get_latest_workflow(project_id)
         if workflow is None:
             self._logger.warning("retry_step_not_found", project_id=str(project_id))
-            raise EntityNotFoundError(f"No active workflow for project {project_id}")
+            raise EntityNotFoundError(f"No workflow found for project {project_id}")
 
-        self._logger.info("retry_step_current", project_id=str(project_id), step=workflow.current_step, retry_count=workflow.retry_count)
+        if workflow.status in (
+            WorkflowStatus.PENDING,
+            WorkflowStatus.RUNNING,
+            WorkflowStatus.COMPLETED,
+        ):
+            self._logger.warning(
+                "retry_step_invalid_status",
+                project_id=str(project_id),
+                status=workflow.status,
+            )
+            raise ValidationError(
+                "workflow",
+                f"Cannot retry a workflow in status '{workflow.status.value}'",
+            )
+
+        self._logger.info(
+            "retry_step_current",
+            project_id=str(project_id),
+            step=workflow.current_step,
+            status=workflow.status,
+            retry_count=workflow.retry_count,
+        )
+
+        if workflow.current_step in self._STEP_ORDER:
+            idx = self._STEP_ORDER.index(workflow.current_step)
+            if idx > 0:
+                workflow.current_step = self._STEP_ORDER[idx - 1]
+
         workflow.retry()
         await self._workflow_repo.update(workflow)
-        self._logger.info("retry_step_done", project_id=str(project_id), step=workflow.current_step, retry_count=workflow.retry_count)
+
+        project = await self._project_repo.get_by_id(project_id)
+        if project:
+            project.current_step = workflow.current_step
+            project.status = self._STEP_TO_PROJECT_STATUS.get(
+                workflow.current_step, ProjectStatus.RESEARCHING
+            )
+            await self._project_repo.update(project)
+
+        self._logger.info(
+            "retry_step_done",
+            project_id=str(project_id),
+            step=workflow.current_step,
+            retry_count=workflow.retry_count,
+        )
 
         return workflow_to_response(workflow)
 

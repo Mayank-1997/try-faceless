@@ -106,6 +106,33 @@ def _concat_mp4(first: bytes, second: bytes) -> bytes:
         return out_path.read_bytes()
 
 
+def _mp4_has_decodable_frame(video_bytes: bytes) -> bool:
+    """Return True when FFmpeg can decode at least one video frame.
+
+    fal's CDN occasionally serves a well-formed MP4 whose media data is
+    empty or corrupt — stream headers parse fine but zero frames decode,
+    which later makes clip concat produce an empty file.  Extracting a
+    single frame is the cheapest definitive check.
+    """
+    with tempfile.TemporaryDirectory(prefix="kling_probe_") as tmp:
+        tmp_dir = Path(tmp)
+        in_path = tmp_dir / "in.mp4"
+        out_path = tmp_dir / "frame.png"
+        in_path.write_bytes(video_bytes)
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-i", str(in_path),
+                    "-frames:v", "1", str(out_path),
+                ],
+                capture_output=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
+
+
 def _last_frame_png(video_bytes: bytes) -> bytes:
     """Extract the last frame of an MP4 as PNG bytes via FFmpeg."""
     with tempfile.TemporaryDirectory(prefix="kling_frame_") as tmp:
@@ -398,7 +425,24 @@ class KlingProvider(VideoProvider):
                         self.provider_name.value,
                         f"Failed to download Kling video ({video_resp.status_code})",
                     )
-                return video_resp.content
+                content = video_resp.content
+                if not _mp4_has_decodable_frame(content):
+                    self._logger.warning(
+                        "kling_video_undecodable",
+                        request_id=request_id,
+                        video_size_bytes=len(content),
+                    )
+                    raise AIProviderError(
+                        self.provider_name.value,
+                        f"fal request {request_id} returned an undecodable video "
+                        f"file ({len(content)} bytes)",
+                    )
+                self._logger.info(
+                    "kling_video_downloaded",
+                    request_id=request_id,
+                    video_size_bytes=len(content),
+                )
+                return content
             except AIProviderError:
                 time.sleep(_POLL_INTERVAL_SECONDS)
         raise AIProviderError(

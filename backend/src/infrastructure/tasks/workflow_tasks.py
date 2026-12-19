@@ -1239,6 +1239,26 @@ async def _probe_video_has_audio(path: str) -> bool:
     return proc.returncode == 0 and bool(out.strip())
 
 
+async def _probe_video_stream_info(path: str) -> dict | None:
+    """Return codec/duration/frames of the first video stream, or None."""
+    import json
+
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name,duration,nb_frames",
+        "-of", "json", path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out, _ = await proc.communicate()
+    if proc.returncode != 0:
+        return None
+    try:
+        streams = json.loads(out.decode()).get("streams", [])
+        return streams[0] if streams else None
+    except (ValueError, IndexError):
+        return None
+
+
 async def _probe_video_bytes_dimensions(video_bytes: bytes) -> tuple[int, int] | None:
     import tempfile
 
@@ -1351,6 +1371,7 @@ async def _concat_video_clips(
         dims = [await _probe_video_dimensions(p) for p in clip_paths]
         uniform = dims[0] is not None and all(d == dims[0] for d in dims)
         has_audio = await _probe_video_has_audio(clip_paths[0])
+        clip_info = [await _probe_video_stream_info(p) for p in clip_paths]
         proc = None
         stderr = b""
 
@@ -1394,8 +1415,16 @@ async def _concat_video_clips(
             _, stderr = await proc.communicate()
 
         if proc.returncode != 0 or not os.path.isfile(out_path):
+            info = ", ".join(
+                f"clip{i}:codec={s.get('codec_name') if s else '?'},"
+                f"dur={s.get('duration') if s else '?'},"
+                f"frames={s.get('nb_frames') if s else '?'}"
+                for i, s in enumerate(clip_info)
+            )
+            text = stderr.decode("utf-8", errors="ignore")
+            detail = text[:400] + (" ... " + text[-600:] if len(text) > 1000 else "")
             raise RuntimeError(
-                f"veo clip concat failed: {stderr.decode('utf-8', errors='ignore')[-600:]}"
+                f"veo clip concat failed [{info}]: {detail}"
             )
         with open(out_path, "rb") as f:
             return f.read()

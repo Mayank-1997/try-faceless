@@ -9,11 +9,30 @@ All models are strongly-typed Pydantic v2 models.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from uuid import UUID, uuid4
+
+
+_STAGE_DIRECTION_RE = re.compile(r"\[[^\]\n]{1,120}\]")
+
+
+def clean_narration_text(text: str) -> str:
+    """Strip LLM stage-direction markers from narration text.
+
+    Script/storyboard models occasionally emit bracketed cues such as
+    ``[HOOK]``, ``[TRANSITION]``, ``[s1]``, ``[PAUSE]`` inside the
+    narration field.  Those are directives for the writer, not spoken
+    words — TTS would vocalize them and subtitles would show them.
+    Removes every ``[...]`` token and collapses whitespace.
+    """
+    if not text:
+        return ""
+    cleaned = _STAGE_DIRECTION_RE.sub(" ", text)
+    return " ".join(cleaned.split())
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +99,11 @@ class PlannedScene(BaseModel):
     scene_goal: str = ""
     scene_type: str = ""  # talking, diagram, animation, timeline, infographic, comparison, map, screenshot, code, product_demo, stock_footage, ai_image, ai_video, mixed
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("narration")
+    @classmethod
+    def _strip_stage_directions(cls, v: str) -> str:
+        return clean_narration_text(v)
 
 
 class SceneSegmentationResult(BaseModel):
@@ -299,6 +323,11 @@ class ScenePackage(BaseModel):
     estimated_tokens: int = 0
     quality_score: float = 0.0
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("narration")
+    @classmethod
+    def _strip_stage_directions(cls, v: str) -> str:
+        return clean_narration_text(v)
 
 
 # ---------------------------------------------------------------------------

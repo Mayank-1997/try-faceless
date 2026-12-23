@@ -911,8 +911,21 @@ class ProjectService:
                     "This workflow is running in placeholder mode without real image/video generation.",
                 )
 
-            # Always include the final rendered video if it exists on disk.
+            # Include the combined full-video .srt subtitle file if it
+            # exists — it is a project-level deliverable (not tied to a
+            # scene), so it isn't covered by the per-scene asset listing.
             settings = get_settings()
+            combined_srt_path = (
+                Path(settings.storage.local_path)
+                / f"projects/{project_id}/subtitles/{project_id}.srt"
+            )
+            if combined_srt_path.exists():
+                zf.write(
+                    str(combined_srt_path),
+                    f"subtitles/{combined_srt_path.name}",
+                )
+
+            # Always include the final rendered video if it exists on disk.
             final_video_path = (
                 Path(settings.storage.local_path)
                 / f"projects/{project_id}/final_video.mp4"

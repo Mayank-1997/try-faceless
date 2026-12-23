@@ -383,3 +383,27 @@ docker compose exec api alembic upgrade head
 For a permanent fix, `psycopg2-binary` is listed in `backend/pyproject.toml`
 so rebuilding the image (`docker compose up -d --build api celery_worker
 celery_beat`) installs it automatically.
+
+## Bug-Fix Logging (REQUIRED for every bug fix)
+
+**Every bug fix MUST be appended to `INCIDENT_LOG.md`** in the same session —
+this is a standing rule, not optional. Format per entry:
+
+```
+## N. <short title>
+
+**Symptom:** what the user/observed behavior was
+**Root cause:** the actual underlying cause (file/function/dep version)
+**Fix:** what changed (files, config, commands)
+**Takeaway:** the reusable lesson
+```
+
+Rules:
+- Append at the end, numbered sequentially (check the last `## N.` first).
+- Keep entries concise — symptom/root cause/fix/takeaway only.
+- Include the non-obvious detail that would save hours next time
+  (e.g. which file/function, which env var, which package version).
+- Update the `## Open Items` checklist if the fix leaves follow-ups
+  (uncommitted changes, deploy steps, known limitations).
+- Do NOT skip this step even for "small" fixes — the log is the project's
+  institutional memory across sessions.

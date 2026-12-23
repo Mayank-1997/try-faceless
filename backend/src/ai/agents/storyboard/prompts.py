@@ -89,6 +89,7 @@ Duration budget - HARD constraints, not suggestions:
 - Every scene's "estimated_duration_seconds" MUST be an even number >= 4 (each scene is produced from 4/6/8-second generated video clips, e.g. a 12s scene renders as 8s + 4s).
 - The sum of all estimated_duration_seconds MUST equal exactly {{target_duration}}.
 - Each scene's narration must fit its duration: ~2.5 spoken words per second.
+- "narration" must be PURE SPOKEN TEXT only — the exact words a voiceover artist would read aloud. NEVER include bracketed stage directions, cues, or labels such as [HOOK], [TRANSITION], [PAUSE], [s1], [B-ROLL], or any other [...] markers.
 
 Scene types: talking, diagram, animation, timeline, infographic, comparison, map, screenshot, code, product_demo, stock_footage, ai_image, ai_video, mixed
 

@@ -46,13 +46,16 @@ class ProviderRegistry:
     values.  Provides type-filtered lookups for gateways.
     """
 
-    def __init__(self, config: ConfigService) -> None:
+    def __init__(self, config: ConfigService, langfuse_client: Any = None) -> None:
         """Create the registry.
 
         Args:
             config: The application configuration service.
+            langfuse_client: Optional Langfuse client for tracing
+                provider-side auxiliary calls (e.g. stock ranking).
         """
         self._config = config
+        self._langfuse_client = langfuse_client
         self._logger = get_logger(__name__)
         self._providers: dict[AIProvider, Any] = {}
 
@@ -327,6 +330,13 @@ class ProviderRegistry:
                 "unsplash_api_key": stock_config.unsplash_api_key,
                 "max_results": stock_config.max_results,
                 "request_timeout": stock_config.request_timeout,
+                "gemini_api_key": self._config.gemini.api_key,
+                "ranker_model": self._config.gemini.flash_model,
+                "video_ranking_enabled": stock_config.video_ranking_enabled,
+                "video_rank_top_n": stock_config.video_rank_top_n,
+                "langfuse_client": self._langfuse_client,
+                "ranker_cost_input_per_1k": self._config.cost.gemini_flash_input_per_1k,
+                "ranker_cost_output_per_1k": self._config.cost.gemini_flash_output_per_1k,
             }
 
             image_provider = StockImageProvider()

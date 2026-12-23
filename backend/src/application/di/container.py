@@ -176,7 +176,9 @@ class ServiceContainer:
     async def _init_provider_registry(self) -> None:
         from src.ai.providers.registry import ProviderRegistry
 
-        self.provider_registry = ProviderRegistry(self.config)
+        self.provider_registry = ProviderRegistry(
+            self.config, langfuse_client=self.langfuse_client
+        )
         await self.provider_registry.initialize()
 
     async def _init_prompt_manager(self) -> None:

@@ -175,6 +175,10 @@ class StockSettings(BaseSettings):
     unsplash_api_key: str = Field(default="", alias="STOCK_UNSPLASH_API_KEY")
     max_results: int = Field(default=5, alias="STOCK_MAX_RESULTS")
     request_timeout: int = Field(default=20, alias="STOCK_REQUEST_TIMEOUT")
+    video_ranking_enabled: bool = Field(
+        default=True, alias="STOCK_VIDEO_RANKING_ENABLED"
+    )
+    video_rank_top_n: int = Field(default=5, alias="STOCK_VIDEO_RANK_TOP_N")
 
 
 class TTSSettings(BaseSettings):

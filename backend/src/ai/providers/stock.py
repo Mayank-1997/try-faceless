@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
+from src.ai.providers.stock_ranker import StockMediaRanker, StockVideoCandidate
 from src.core.enums import AIProvider
 from src.core.exceptions import AIProviderError, ProviderNotInitializedError
 from src.core.interfaces import HealthStatus, ImageProvider, ProviderConfig, VideoProvider
@@ -32,6 +33,41 @@ def _clean_query(prompt: str) -> str:
     return " ".join(words) or "nature"
 
 
+def _slug_text(url: str) -> str:
+    """Extract readable words from a stock page URL slug."""
+    slug = url.rstrip("/").rsplit("/", 1)[-1]
+    return re.sub(r"[-_]+", " ", slug)
+
+
+def _video_relevance(
+    candidate: StockVideoCandidate,
+    query_words: list[str],
+    needed_duration: float,
+) -> float:
+    """Cheap metadata heuristic used to prefilter ranking candidates.
+
+    Combines keyword overlap (title + page slug) with a duration-fit
+    score so clips too short for the scene are deprioritised before
+    the vision model ever sees them.
+    """
+    text = f"{candidate.title} {candidate.page_url}".lower()
+    hits = sum(1 for w in query_words if w and re.search(rf"\b{re.escape(w.lower())}\b", text))
+    overlap = hits / max(len(query_words), 1)
+
+    if candidate.duration is None:
+        duration_fit = 0.5
+    elif candidate.duration <= 0:
+        duration_fit = 0.0
+    elif candidate.duration >= needed_duration:
+        # Prefer clips close to the needed length; very long clips waste
+        # render time but still work.
+        duration_fit = max(0.4, 1.0 - (candidate.duration - needed_duration) / (needed_duration * 4))
+    else:
+        duration_fit = max(0.0, candidate.duration / needed_duration) * 0.8
+
+    return round((overlap * 0.6 + duration_fit * 0.4) * 100.0, 2)
+
+
 class _StockClient:
     """Async HTTP client that tries Pexels, Pixabay, and Unsplash."""
 
@@ -42,12 +78,17 @@ class _StockClient:
         unsplash_key: str,
         max_results: int,
         timeout: int,
+        *,
+        ranker: StockMediaRanker | None = None,
+        rank_top_n: int = 5,
     ) -> None:
         self._pexels_key = pexels_key
         self._pixabay_key = pixabay_key
         self._unsplash_key = unsplash_key
         self._max_results = max(1, min(max_results, 20))
         self._timeout = timeout
+        self._ranker = ranker
+        self._rank_top_n = max(1, rank_top_n)
         self._logger = get_logger(__name__)
 
     async def _get(self, url: str, headers: dict[str, str] | None = None) -> bytes:
@@ -179,40 +220,143 @@ class _StockClient:
 
         raise AIProviderError("stock_image", "No free stock image found for the prompt")
 
-    async def download_video(self, prompt: str) -> bytes:
-        """Find and download a free stock video."""
+    async def search_video_candidates(
+        self,
+        prompt: str,
+        *,
+        duration_seconds: float = 5.0,
+        trace_id: str | None = None,
+    ) -> list[StockVideoCandidate]:
+        """Collect ranked stock-video candidates for a prompt.
+
+        Gathers results from Pexels and Pixabay, scores them with the
+        metadata heuristic, and — when a ranker is configured — refines
+        the top candidates with a vision LLM.  Returns best-first.
+        """
         query = _clean_query(prompt)
         self._logger.info("stock_video_search", query=query)
+        query_words = [w for w in query.lower().split() if len(w) > 2]
 
-        # Pexels
+        candidates: list[StockVideoCandidate] = []
         for result in await self._search_pexels_videos(query):
-            files = result.get("video_files", [])
-            files = sorted(
-                files,
-                key=lambda f: f.get("width", 0),
-                reverse=True,
+            candidate = self._pexels_candidate(result)
+            if candidate is not None:
+                candidates.append(candidate)
+        for hit in await self._search_pixabay_videos(query):
+            candidate = self._pixabay_candidate(hit)
+            if candidate is not None:
+                candidates.append(candidate)
+
+        for c in candidates:
+            c.relevance = _video_relevance(c, query_words, duration_seconds)
+        candidates.sort(key=lambda c: c.relevance, reverse=True)
+
+        if self._ranker is not None:
+            top_n = min(len(candidates), self._rank_top_n)
+            finalists = candidates[:top_n]
+            rest = candidates[top_n:]
+            ranked = await self._ranker.rank(
+                prompt, duration_seconds, finalists, trace_id=trace_id
             )
-            for vf in files:
-                if not vf.get("link"):
-                    continue
-                try:
-                    return await self._get(str(vf["link"]))
-                except Exception as exc:
-                    self._logger.warning("pexels_video_download_failed", url=vf.get("link"), error=str(exc))
+            candidates = ranked + rest
 
-        # Pixabay
-        for result in await self._search_pixabay_videos(query):
-            videos = result.get("videos", {})
-            for key in ("large", "medium", "small"):
-                url = videos.get(key, {}).get("url")
-                if not url:
-                    continue
-                try:
-                    return await self._get(str(url))
-                except Exception as exc:
-                    self._logger.warning("pixabay_video_download_failed", url=url, error=str(exc))
+        return candidates
 
-        raise AIProviderError("stock_video", "No free stock video found for the prompt")
+    @staticmethod
+    def _pexels_candidate(result: dict[str, Any]) -> StockVideoCandidate | None:
+        files = sorted(
+            (f for f in result.get("video_files", []) if f.get("link")),
+            key=lambda f: f.get("width", 0),
+            reverse=True,
+        )
+        if not files:
+            return None
+        best = files[0]
+        thumbnail = None
+        pictures = result.get("video_pictures") or []
+        if pictures and pictures[0].get("picture"):
+            thumbnail = pictures[0]["picture"]
+        page_url = str(result.get("url") or "")
+        title = _slug_text(page_url) or "pexels video"
+        return StockVideoCandidate(
+            provider="pexels",
+            media_id=str(result.get("id", "")),
+            page_url=page_url,
+            title=title,
+            duration=result.get("duration"),
+            width=best.get("width") or result.get("width") or 0,
+            height=best.get("height") or result.get("height") or 0,
+            download_url=str(best["link"]),
+            thumbnail_url=thumbnail,
+        )
+
+    @staticmethod
+    def _pixabay_candidate(hit: dict[str, Any]) -> StockVideoCandidate | None:
+        videos = hit.get("videos", {})
+        download_url = None
+        thumbnail = None
+        width = height = 0
+        for key in ("large", "medium", "small"):
+            entry = videos.get(key) or {}
+            if entry.get("url"):
+                download_url = entry["url"]
+                thumbnail = entry.get("thumbnail") or thumbnail
+                width = entry.get("width") or 0
+                height = entry.get("height") or 0
+                break
+        if not download_url:
+            return None
+        page_url = str(hit.get("pageURL") or "")
+        tags = str(hit.get("tags") or "")
+        title = f"{tags} {_slug_text(page_url)}".strip() or "pixabay video"
+        return StockVideoCandidate(
+            provider="pixabay",
+            media_id=str(hit.get("id", "")),
+            page_url=page_url,
+            title=title,
+            duration=hit.get("duration"),
+            width=width,
+            height=height,
+            download_url=str(download_url),
+            thumbnail_url=thumbnail,
+            extra={
+                "views": hit.get("views"),
+                "downloads": hit.get("downloads"),
+                "likes": hit.get("likes"),
+            },
+        )
+
+    async def download_video(
+        self,
+        prompt: str,
+        *,
+        duration_seconds: float = 5.0,
+        trace_id: str | None = None,
+    ) -> bytes:
+        """Find, rank, and download the best-matching stock video."""
+        candidates = await self.search_video_candidates(
+            prompt, duration_seconds=duration_seconds, trace_id=trace_id
+        )
+        if not candidates:
+            raise AIProviderError("stock_video", "No free stock video found for the prompt")
+
+        last_exc: Exception | None = None
+        for candidate in candidates:
+            try:
+                return await self._get(candidate.download_url)
+            except Exception as exc:
+                last_exc = exc
+                self._logger.warning(
+                    "stock_video_download_failed",
+                    provider=candidate.provider,
+                    media_id=candidate.media_id,
+                    url=candidate.download_url[:160],
+                    error=str(exc),
+                )
+        raise AIProviderError(
+            "stock_video",
+            f"No free stock video could be downloaded: {last_exc}",
+        )
 
 
 class StockImageProvider(ImageProvider):
@@ -296,12 +440,28 @@ class StockVideoProvider(VideoProvider):
     async def initialize(self, config: ProviderConfig) -> None:
         self._config = config
         extra = config.extra or {}
+        ranker = None
+        if extra.get("video_ranking_enabled", True) and extra.get("gemini_api_key"):
+            ranker = StockMediaRanker(
+                api_key=extra["gemini_api_key"],
+                model=extra.get("ranker_model") or "gemini-2.5-flash",
+                timeout=extra.get("ranker_timeout", 60),
+                max_candidates=extra.get("video_rank_top_n", 5),
+                langfuse_client=extra.get("langfuse_client"),
+                cost_input_per_1k=extra.get("ranker_cost_input_per_1k", 0.0003),
+                cost_output_per_1k=extra.get("ranker_cost_output_per_1k", 0.0015),
+            )
+            self._logger.info("stock_video_ranking_enabled", model=ranker._model_name)
+        else:
+            self._logger.info("stock_video_ranking_disabled")
         self._client = _StockClient(
             pexels_key=extra.get("pexels_api_key", ""),
             pixabay_key=extra.get("pixabay_api_key", ""),
             unsplash_key="",  # no videos on Unsplash
             max_results=extra.get("max_results", 5),
             timeout=extra.get("request_timeout", 20),
+            ranker=ranker,
+            rank_top_n=extra.get("video_rank_top_n", 5),
         )
         self._initialized = True
         self._logger.info(
@@ -324,12 +484,15 @@ class StockVideoProvider(VideoProvider):
         fps: int = 30,
         negative_prompt: str | None = None,
         seed: int | None = None,
+        trace_id: str | None = None,
         **kwargs: Any,
     ) -> bytes:
-        """Download a free stock video matching the prompt."""
+        """Download the best-matching free stock video for the prompt."""
         self._ensure_initialized()
         assert self._client is not None
-        return await self._client.download_video(prompt)
+        return await self._client.download_video(
+            prompt, duration_seconds=duration_seconds, trace_id=trace_id
+        )
 
     def calculate_cost(self, duration_seconds: float, resolution: str) -> float:
         """Free stock media costs $0.00."""

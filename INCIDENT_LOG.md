@@ -125,6 +125,20 @@ abstraction (concat demuxer for ONE file) was needed at all. Also: pinning
 down ffmpeg version in the Docker image would have prevented this class of
 "works locally, fails in prod" drift.
 
+**ROUND 3 VERIFICATION (Docker, exact Railway env):** Fresh
+`python:3.12-slim` → ffmpeg **7.1.6-0+deb13u1** (identical to Railway).
+Old concat-demuxer command + healthy clip + same args → **WORKS** (6.87MB).
+Also works at 512MB and 256MB memory limits. fal re-downloads return
+identical md5. → Bug does NOT reproduce with current fal bytes.
+
+**Final theory:** fal's CDN served a different muxing variant at failure
+time (proven to serve inconsistent copies — see Issue #3 confirmation).
+A timestamp/exotic-timebase variant passes ffprobe headers and first-frame
+validation but breaks the concat demuxer's PTS handling → 0 frames.
+Deployed fix (direct `-i` for single clip + concat filter for multi-clip)
+bypasses the fragile demuxer entirely. Clip checkpointing now preserves
+the exact bytes before concat, so any recurrence is forensically analyzable.
+
 ---
 
 ## 4. `PendingRollbackError` crash after workflow failure (DB connection died)
@@ -281,6 +295,303 @@ should resume at the cheapest possible point, not re-pay upstream costs.
 
 ---
 
+## 10. Edge TTS 403 on every scene — `edge-tts` package too old
+
+**Symptom:** WW2 explainer workflow completed but `final_video.mp4` had no
+voice. Every scene logged `voice_generation_failed — [VOICE_GATEWAY_ERROR]
+403 Invalid response status` against
+`wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1`.
+Pipeline continued anyway → silent video with subtitles only.
+
+**Root cause:** `edge-tts==7.2.8` generates Microsoft's `Sec-MS-GEC` auth
+token with an outdated algorithm. Microsoft rotated their requirements, so
+the Bing speech WebSocket handshake is rejected with 403. Reproduced on
+Windows host, Docker, and Railway — not environment-specific.
+
+**Fix:** Upgraded to `edge-tts==7.4.2` (verified ~15–32KB MP3 per call),
+bumped the floor in `backend/pyproject.toml` to `edge-tts>=7.4.2,<8.0` so no
+environment can resolve the broken version. Rebuilt api + celery_worker
+images; live TTS test inside `aivideo_celery_worker` succeeded.
+
+**Recovery:** Wrote `backend/_resume_tail_steps.py` — hydrates state from DB
+(`_hydrate_workflow_state` restores `storyboard_package` from
+`storyboards.package_json`), re-runs only the tail steps
+(voice → subtitle → rendering), preserves seo/thumbnail from the old
+`workflow_state.json`. Cost $0. Re-rendered project `403c4b1f` with audio.
+
+**Takeaway:** A completed workflow with per-scene soft failures still
+produces output — always check `voice/` dir + ffprobe audio stream, not just
+workflow status. For "resume from step N" needs, the DB-hydration path makes
+surgical step re-runs feasible without a full pipeline restart.
+
+---
+
+## 11. FFmpeg renders `frame=0 fps=0` forever on Railway — Trial plan RAM
+
+**Symptom:** Direct-cinematic workflow failed at clip concat on Railway with
+FFmpeg producing 0 frames; identical code + ffmpeg succeeded locally in
+Docker and on Windows.
+
+**Root cause:** Railway **Trial plan limits RAM to 0.5 GB per service**.
+`RAILWAY_DEPLOYMENT.md` recommends 2 GB minimum for FFmpeg + Celery + API.
+libx264 encode under severe memory pressure stalls — ffmpeg starts but never
+produces frames. Not a code bug; local Docker has unrestricted RAM.
+
+**Fix:** User upgraded Railway plan / resources. No code change.
+
+**Takeaway:** When local-Docker succeeds but Railway fails identically,
+check the platform's resource tier BEFORE suspecting code — compare
+memory/CPU limits first. `frame=0` with a healthy input file is the classic
+memory-starvation signature.
+
+---
+
+## 12. 401 after ~30 min — JWT access token expiry mismatch
+
+**Symptom:** Frontend API calls returned `401 Unauthorized` ~30 minutes
+after login on Railway; local sessions lasted 24 h.
+
+**Root cause:** `.env.railway` / Railway variables set
+`JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30` (also the code default in
+`config.py`), while local `.env` used `1440`. The axios interceptor only
+refreshes *after* a 401, and `PlatformProvider` doesn't proactively refresh.
+
+**Fix:** Set `JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440` in Railway variables.
+
+**Takeaway:** Env-var defaults differ per environment — always diff
+`.env*` templates against Railway variables after a migration. Access-token
+TTLs are a config concern, not a code bug.
+
+---
+
+## 13. Narration contained `[TRANSITION]`, `[s3]` stage directions — spoken by TTS, shown in subtitles
+
+**Symptom:** `workflow_state.json` scene narrations contained bracketed
+markers like `[TRANSITION]`, `[s3]`, `[HOOK]`; Edge TTS vocalized them and
+they appeared in SRT subtitles.
+
+**Root cause:** Storyboard LLM agents emit bracketed stage directions inside
+the `narration` field. Nothing stripped them — the same dirty string fed
+voice generation, SRT generation, and the `scenes.narration` DB column.
+
+**Fix:** `clean_narration_text()` + `field_validator("narration")` on both
+`PlannedScene` and `ScenePackage` in
+`src/ai/agents/storyboard/schema.py` — strips every `[...]` token (≤120
+chars) and collapses whitespace at Pydantic validation time. This covers
+agent output, fallback assembly, AND `StoryboardPackage.model_validate()`
+rehydration of persisted `package_json` — old runs self-clean on read.
+Also hardened `SCENE_SEGMENTATION_PROMPT` ("narration must be PURE SPOKEN
+TEXT") and applied `clean_narration_text` to `SceneData` hydration for
+legacy DB rows.
+
+**Takeaway:** Sanitize LLM free-text at the schema boundary, not at each
+consumer — one validator fixes present and future call sites, including
+re-validated persisted state.
+
+---
+
+## 14. Research/explainer flow used stock images — requirement was stock video only
+
+**Symptom:** User requirement: explainer flow must use **stock videos only**,
+never stock/AI images. `asset_generation` mapped non-video `asset_type`s to
+`stock_image`.
+
+**Root cause:** `_create_step_output` ASSET_GENERATION mapped
+`visual = "stock_video" if visual in _STOCK_VIDEO_TYPES else "stock_image"`,
+and when no stock-video provider was registered it silently fell back to
+`visual = "stock_image"`.
+
+**Fix:** Research flow now forces `visual = "stock_video"` unconditionally;
+missing provider logs `stock_video_provider_missing`, records a
+`generation_errors` entry, and skips the scene (no image fallback). Added a
+one-shot retry with a truncated 8-word query when the literal stock-video
+search finds nothing.
+
+**Takeaway:** Silent fallbacks hide requirement violations — when a user
+says "only X", the fallback path must fail loudly, not substitute Y.
+
+---
+
+## 15. Subtitles: burned into frames vs. delivered as .srt (requirement: soft subs)
+
+**Symptom (round 1):** SRT files + `SubtitleAsset` rows existed per scene and
+`subtitle_text` was populated, but the rendered video showed no subtitles.
+
+**Round-1 root cause:** `_render_composition_multi_pass` placed subtitle
+clips on the composition's SUBTITLE track but never passed `subtitle_config`
+to `CompositionBuilder.build()`. `FFmpegCompositionRenderer` burns subtitles
+**only** via `doc.subtitle_config.file_uri` → `subtitles=` filter — with no
+config, the track clips were silently ignored.
+
+**Round-2 requirement change:** User does NOT want subtitles burned into
+frames — they want a separate `.srt` file (YouTube upload / external
+players). Briefly wired `subtitle_config` per scene (verified working), then
+reverted it once the real requirement was clarified.
+
+**Final fix (soft subs pipeline):**
+- `_render_composition_multi_pass`: no `subtitle_config` → ffmpeg command
+  contains NO `subtitles=` filter → clean video frames.
+- `_combine_scene_subtitles` now **uploads** the combined
+  `subtitles/{project_id}.srt` via `storage_gateway` and registers a
+  **project-level `SubtitleAsset`** (`scene_id=None`, `metadata.scope=
+  "full_video"`) so it ships with project outputs; URI stored in
+  `workflow_state.metadata.custom["subtitle_srt_uri"]`.
+- `build_outputs_zip` explicitly includes `subtitles/{project_id}.srt`
+  (project-level assets are filtered out by the per-scene `scene_ids` check).
+
+**Sync bug found during verification:** video rendered 219.6s but scene
+durations summed to 300s — stock clips come out shorter than planned (no
+padding), so the combined SRT (offset by *planned* durations) drifted ~80s.
+Fixed by probing ACTUAL `.render_parts_<wf>/scene_NN.mp4` durations via
+ffprobe (`_probe_media_duration_seconds`) for cumulative offsets AND scaling
+each scene's cue times by `actual/planned` (`time_scale`). SRT now ends at
+~219.6s matching the video.
+
+**Takeaway:** Track clips and render filters are separate mechanisms — a
+clip on the subtitle track does nothing unless `subtitle_config.file_uri`
+is set. When a feature "exists in state but not in output", trace the last
+mile: manifest → document → ffmpeg filter string. Also: subtitle timing
+must be derived from RENDERED durations, not planned ones — stock footage
+rarely matches the plan exactly.
+
+---
+
+## 16. Langfuse traces missing for research/script/storyboard flow
+
+**Symptom:** Agent LLM calls in the research → script → storyboard flow
+produced no Langfuse data; cinematic flow traced fine.
+
+**Root cause:** Old image shipped `langfuse` 5.0–5.2 which lacks
+`propagate_attributes` — every `LangfuseClient.start_trace()` raised
+`ImportError` (`langfuse_trace_failed`, 26× in the WW2 run log) →
+`langfuse_trace_id` never set → `prompt_executor` fell back to per-call
+`start_trace` (also failing) → `generation()`/`span()` silently no-oped.
+Cinematic "worked" because its Kling/Veo calls go through `video_gateway`
+which only needs `generation()` under a trace created post-rebuild.
+
+**Fix:** Image rebuild already pulled `langfuse==5.3.0` (smoke test created
+real trace `a246a9ab…`). Pinned the floor in `pyproject.toml`:
+`langfuse>=5.3,<6.0` to prevent regression. Verified the propagation chain:
+`_run_workflow` → `metadata.custom["langfuse_trace_id"]` → survives
+LangGraph state reconstruction → agent `base.py` reads it into
+`PromptExecutionOptions.trace_id` → `llm_gateway.generate(trace_id=...)` →
+`generation()` attaches to the parent trace.
+
+**Takeaway:** Silent no-op wrappers hide observability outages — the client
+logs `langfuse_trace_failed` but the pipeline continues. When "tracing
+missing for flow X", first check whether the SDK version actually has the
+APIs the wrapper imports; a version floor in pyproject is cheap insurance.
+
+---
+
+## 17. Stock-video scenes always picked the first API hit (no quality ranking)
+
+**Symptom:** Every explainer/narration scene used whatever Pexels/Pixabay
+returned first — visibly wrong clips (e.g. a seascape for a forest prompt)
+made it into renders.
+
+**Root cause:** `_StockClient.download_video()` iterated provider results
+and returned the first downloadable file. The search responses already
+carry rich metadata (title, tags, duration, resolution, thumbnail URL)
+that was being discarded.
+
+**Fix — Option C hybrid ranking (new `src/ai/providers/stock_ranker.py`):**
+1. Collect candidates from BOTH Pexels + Pixabay (was already fetching
+   `max_results` per provider).
+2. `_video_relevance()` keyword/duration heuristic prefilters to top N
+   (`STOCK_VIDEO_RANK_TOP_N`, default 5).
+3. `StockMediaRanker` downloads the ≤5 thumbnails (resized to 512px) and
+   makes ONE batched Gemini vision call → 0–100 score + reason per
+   candidate. Any failure falls back to heuristic order.
+4. Download best-first so a dead link falls through to next-best.
+
+Config: `STOCK_VIDEO_RANKING_ENABLED` (default true), wired via
+`ProviderRegistry` `extra` (same pattern as Imagen/Veo Gemini keys).
+Uses `GEMINI_FLASH_MODEL` (`gemini-flash-lite-latest`): ~2–3.4k in +
+~200 out tokens/call ≈ **$0.0003–0.0005 per scene**, < half a cent per
+project. Verified live: forest-canopy test scored an off-brief seascape
+10/100 (heuristic had it at 55) — the exact failure mode this fixes.
+Doc: `docs/stock_video_ranking.md`.
+
+**Takeaway:** "First result" APIs are a quality ceiling, not a bug — the
+metadata to do better was already in the response payload. One batched
+vision call per scene is cheap enough (~1 call/scene) that there's no
+reason to ship unranked picks.
+
+---
+
+## 18. `cost`/`token_usage` empty in exported `workflow_state.json` after resumes
+
+**Symptom:** Exported `workflow_state.json` showed `cost.llm_cost_usd=0`,
+`token_usage.*` all zero even though agent LLM calls clearly ran.
+
+**Root cause:** LLM cost/token totals accumulate ONLY in the in-memory
+`WorkflowState` of the process that ran the agents
+(`state.add_cost()`/`add_tokens()` in `base.py`). The
+`cost_records`/`token_usage_records`/`prompt_executions` DB tables exist
+but are never written to. Any run that rebuilt state fresh — e.g.
+`_resume_tail_steps.py` creates a new `_build_initial_state()` and runs
+only tail steps — then `_save_workflow_state` overwrote the checkpoint
+JSON, wiping the totals the agent run had accumulated.
+
+**Fix — `_merge_checkpoint_cost_totals()` (`workflow_tasks.py`):** before
+every `_save_workflow_state` write (and once before completion
+hydration/logging), download the previously saved `workflow_state.json`
+at the same key and merge `cost.*`/`token_usage.*` field-by-field using
+`max` — safe because running totals are monotonically non-decreasing
+within a run; `total_cost_usd`/`total_tokens` are recomputed as
+`max(prev_total, sum of merged categories)` so they stay consistent
+(llm 0.19 + video 0.5 → total 0.69, not 0.5).
+
+Covers both flows automatically: narration/explainer keeps LLM cost +
+tokens across resumes; direct_cinematic legitimately has `llm=0` but now
+preserves `video_cost_usd` (Kling/Veo) across resumes too.
+
+**Takeaway:** In-memory accumulators are not durable state. When a
+checkpoint file is the only record of spend, every overwrite path must
+merge — not replace — or resumes silently zero the books. The real fix
+(long-term) is persisting `PromptExecutor` → `prompt_executions`/
+`cost_records` tables so totals survive across workflow_ids entirely.
+
+**Caveat:** files already zeroed can't be recovered — old checkpoint was
+overwritten and no DB records existed.
+
+---
+
+## 19. Langfuse gaps: stock-ranker calls untraced + resume runs invisible
+
+**Symptom:** (a) The new stock-video ranker calls Gemini directly (not
+through `LLMGateway`), so ~1 ranking call per stock-video scene produced
+no Langfuse observations. (b) `_resume_tail_steps.py` runs produced no
+trace at all — resumed-step LLM calls became orphaned standalone traces.
+
+**Fix:**
+- `ProviderRegistry` now accepts `langfuse_client` (container passes it
+  after `_init_langfuse_client`) and forwards it + Flash cost rates into
+  the stock provider's `extra`.
+- `StockMediaRanker` accepts `langfuse_client`, `cost_input_per_1k`,
+  `cost_output_per_1k`; after each vision call it emits a `generation`
+  named **`stock_video_rank`** with prompt text, model JSON scores,
+  real `usage_metadata` tokens, cost at configured rates, and metadata
+  (scene prompt, candidate count, candidate IDs).
+- `generate_video`/`download_video`/`rank` accept `trace_id`; both
+  stock-video call sites in `workflow_tasks.py` pass
+  `trace_id=_langfuse_trace_id(workflow_state)` → ranking lands inside
+  the workflow trace. Standalone calls fall back to deterministic
+  `stock-rank-<md5(prompt)>` trace IDs so same-prompt calls group.
+- `_resume_tail_steps.py` now starts a `workflow-resume: <title>` trace
+  with the same `session_id=<workflow_id>` (groups with the original
+  run in Langfuse) and stamps `langfuse_trace_id` into state; updates
+  the trace at the end with status + cost/token totals.
+
+**Takeaway:** Any LLM call that bypasses `LLMGateway` is invisible to
+tracing AND cost accounting — when adding direct provider calls, thread
+`trace_id` + `langfuse_client` through explicitly. Deterministic trace
+IDs (`stock-rank-<md5>`) are a cheap way to keep out-of-band calls
+grouped instead of scattering.
+
+---
+
 ## Open Items
 
 - [ ] DB idle-connection fix (Issue #4) — commit/rollback before long provider calls
@@ -288,3 +599,8 @@ should resume at the cheapest possible point, not re-pay upstream costs.
 - [ ] Veo provider has same unvalidated-download pattern (currently disabled)
 - [ ] `google.generativeai` deprecation — migrate `gemini.py`/`imagen.py` to `google.genai`
 - [ ] Langfuse v5 span durations show ~0ms — wrap calls in observation context managers
+- [ ] Commit + push `pyproject.toml` floors (`edge-tts>=7.4.2`, `langfuse>=5.3`) so Railway picks up fixes
+- [ ] Google TTS provider is a stub (`google_tts.py` raises "not yet implemented") — only Edge TTS works today
+- [ ] Stock-video scenes render shorter than planned (no padding/loop) — 300s target produced 219.6s video; consider `tpad`/loop to hit target duration
+- [ ] Per-scene `.srt` files still use planned-duration timing (combined `.srt` is corrected); regenerate per-scene SRTs from real voice durations if needed
+- [ ] Stock-ranker cost is reported to Langfuse but NOT added to `workflow_state.cost.llm_cost_usd` — ranking spend is invisible in exported cost totals

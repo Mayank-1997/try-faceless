@@ -56,6 +56,7 @@ from src.ai.agents.storyboard.schema import (
     StoryboardReviewResult,
     VisualPlan,
     VisualStoryboardResult,
+    clean_narration_text,
 )
 from src.ai.agents.storyboard.workflow import StoryboardWorkflowGraph
 from src.application.di.container import ServiceContainer
@@ -357,7 +358,7 @@ async def _hydrate_workflow_state(
                 SceneData(
                     scene_number=scene.scene_number or 0,
                     title=scene.title or "",
-                    narration=scene.narration or "",
+                    narration=clean_narration_text(scene.narration or ""),
                     estimated_duration=scene.duration_seconds or 0.0,
                     visual_type=scene.visual_type,
                     camera_angle=scene.camera_angle,
@@ -516,6 +517,63 @@ async def _hydrate_workflow_state(
         _logger.warning("hydrate_seo_failed", error=str(exc))
 
 
+async def _merge_checkpoint_cost_totals(
+    workflow_state: WorkflowState,
+    container: ServiceContainer,
+    project_id: UUID,
+    workflow_id: UUID,
+) -> None:
+    """Restore cost/token totals from the previously saved checkpoint.
+
+    Agent LLM spend accumulates only in the in-memory ``WorkflowState``
+    of the process that ran the agents.  Resume/re-run paths rebuild a
+    fresh state, which would otherwise overwrite ``workflow_state.json``
+    with zeroed totals.  Merging the previous checkpoint's totals
+    (element-wise max — running totals are monotonically non-decreasing
+    within a run) keeps the exported file accurate for both the
+    narration (agent) and direct-cinematic flows.
+    """
+    gateway = getattr(container, "storage_gateway", None)
+    if gateway is None:
+        return
+    state_key = f"workflow_state/{project_id}/{workflow_id}/workflow_state.json"
+    try:
+        if not await gateway.exists(state_key):
+            return
+        prev = json.loads((await gateway.download(state_key)).decode("utf-8"))
+    except Exception as exc:
+        _logger.debug("cost_checkpoint_merge_skipped", error=str(exc))
+        return
+
+    prev_cost = prev.get("cost") or {}
+    cost = workflow_state.cost
+    for field in (
+        "llm_cost_usd",
+        "image_cost_usd",
+        "video_cost_usd",
+        "voice_cost_usd",
+        "render_cost_usd",
+    ):
+        setattr(
+            cost, field,
+            max(getattr(cost, field, 0.0) or 0.0, float(prev_cost.get(field) or 0.0)),
+        )
+    cost.total_cost_usd = max(
+        float(prev_cost.get("total_cost_usd") or 0.0),
+        cost.llm_cost_usd + cost.image_cost_usd + cost.video_cost_usd
+        + cost.voice_cost_usd + cost.render_cost_usd,
+    )
+
+    prev_tokens = prev.get("token_usage") or {}
+    tokens = workflow_state.token_usage
+    for field in ("input_tokens", "output_tokens", "cached_tokens"):
+        setattr(tokens, field, max(getattr(tokens, field, 0), int(prev_tokens.get(field) or 0)))
+    tokens.total_tokens = max(
+        int(prev_tokens.get("total_tokens") or 0),
+        tokens.input_tokens + tokens.output_tokens + tokens.cached_tokens,
+    )
+
+
 async def _save_workflow_state(
     workflow_state: WorkflowState,
     container: ServiceContainer,
@@ -528,6 +586,7 @@ async def _save_workflow_state(
         return ""
 
     state_key = f"workflow_state/{project_id}/{workflow_id}/workflow_state.json"
+    await _merge_checkpoint_cost_totals(workflow_state, container, project_id, workflow_id)
     try:
         data = workflow_state.model_dump_json(indent=2, exclude_none=False).encode("utf-8")
         uri = await container.storage_gateway.upload(
@@ -631,6 +690,14 @@ async def _run_workflow(project_id: UUID, workflow_id: UUID) -> None:
 
                     if current_step == WorkflowStep.COMPLETED.value:
                         await session.commit()
+
+                        # Restore cost/token totals from the previous
+                        # checkpoint before reporting/persisting — resumed
+                        # runs start from a fresh state and would otherwise
+                        # report zeroed LLM spend.
+                        await _merge_checkpoint_cost_totals(
+                            workflow_state, container, project_id, workflow_id
+                        )
 
                         # Hydrate the top-level state fields (including the
                         # asset cost rollup) BEFORE logging/tracing so the
@@ -860,6 +927,9 @@ async def _render_composition_multi_pass(
         # Pass camera plan so the builder can pick the right Ken Burns
         # animation direction for this scene.
         cam_plans = {scene_id: {"movement": scene.camera_motion.value if scene.camera_motion else ""}}
+        # Subtitles are delivered as a separate .srt file (combined by
+        # _combine_scene_subtitles) — they are intentionally NOT burned
+        # into the video frames.
         composition = builder.build(
             manifest,
             export_profile=export_profile,
@@ -960,6 +1030,7 @@ async def _combine_scene_subtitles(
     project,
     workflow_id: UUID,
     scenes: list,
+    service=None,
 ) -> str | None:
     """Combine per-scene .srt files into a single video-level .srt file.
 
@@ -967,7 +1038,11 @@ async def _combine_scene_subtitles(
     (00:00:00).  This function offsets them by the scene's cumulative
     start time so the combined file plays in sync with the final video.
 
-    Returns the path to the combined .srt file, or ``None`` if no
+    The combined file is uploaded to storage and registered as a
+    project-level ``SubtitleAsset`` (``scene_id=None``) so it is delivered
+    alongside the video for upload to YouTube / external players.
+
+    Returns the storage URI of the combined .srt, or ``None`` if no
     subtitles were found.
     """
     import re
@@ -975,8 +1050,12 @@ async def _combine_scene_subtitles(
     storage_path = container.config.storage.local_path
     project_dir = os.path.join(storage_path, "projects", str(project.id))
     subtitles_dir = os.path.join(project_dir, "subtitles")
+    parts_dir = os.path.join(project_dir, f".render_parts_{workflow_id}")
 
-    # Sort scenes by scene_number to get correct start times
+    # Sort scenes by scene_number to get correct start times.  Offsets use
+    # the ACTUAL rendered part durations when available — stock clips can
+    # be shorter than the planned scene duration, so planned durations
+    # would drift the combined SRT out of sync with the video.
     sorted_scenes = sorted(scenes, key=lambda s: s.scene_number)
     cumulative_offset = 0.0
 
@@ -986,6 +1065,12 @@ async def _combine_scene_subtitles(
         srt_path = os.path.join(subtitles_dir, f"scene_{scene.scene_number}.srt")
         if not os.path.isfile(srt_path):
             continue
+
+        scene_duration = await _probe_media_duration_seconds(
+            os.path.join(parts_dir, f"scene_{scene.scene_number:02d}.mp4")
+        )
+        if scene_duration is None:
+            scene_duration = float(scene.duration_seconds or 5.0)
 
         with open(srt_path, encoding="utf-8") as f:
             content = f.read()
@@ -1000,16 +1085,28 @@ async def _combine_scene_subtitles(
             re.DOTALL,
         )
 
+        planned_duration = float(scene.duration_seconds or 5.0)
+        # Per-scene SRT cues were distributed over the PLANNED duration.
+        # Scale them into the ACTUAL rendered duration so cue timing tracks
+        # the narration instead of drifting when clips come out short.
+        time_scale = (
+            scene_duration / planned_duration
+            if planned_duration > 0 and scene_duration != planned_duration
+            else 1.0
+        )
+
         for match in pattern.finditer(content):
             h1, m1, s1, ms1 = (int(x) for x in match.groups()[1:5])
             h2, m2, s2, ms2 = (int(x) for x in match.groups()[5:9])
             text = match.group(10).strip()
 
-            start_sec = h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0 + cumulative_offset
-            end_sec = h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0 + cumulative_offset
+            cue_start = (h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0) * time_scale
+            cue_end = (h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0) * time_scale
+            start_sec = cue_start + cumulative_offset
+            end_sec = min(cue_end, scene_duration) + cumulative_offset
             entries.append((start_sec, end_sec, text))
 
-        cumulative_offset += float(scene.duration_seconds or 5.0)
+        cumulative_offset += scene_duration
 
     if not entries:
         return None
@@ -1034,7 +1131,74 @@ async def _combine_scene_subtitles(
         path=combined_path,
         entries=len(entries),
     )
+
+    # Upload the combined SRT and register it as a project-level subtitle
+    # asset so it ships with the project outputs (scene_id=None — it spans
+    # the whole video, not one scene).
+    if container.storage_gateway is not None:
+        try:
+            with open(combined_path, "rb") as f:
+                srt_bytes = f.read()
+            storage_path = f"projects/{project.id}/subtitles/{project.id}.srt"
+            storage_uri = await container.storage_gateway.upload(
+                srt_bytes, storage_path, content_type="application/x-subrip"
+            )
+            if service is not None:
+                from src.domain.entities.asset import SubtitleAsset
+
+                await service._asset_repo.create(
+                    SubtitleAsset(
+                        project_id=project.id,
+                        scene_id=None,
+                        language=getattr(project, "language", "en") or "en",
+                        format="srt",
+                        word_count=sum(len(t.split()) for _, _, t in entries),
+                        provider=AIProvider.EDGE_TTS,
+                        generation_cost_usd=0.0,
+                        generation_status=AssetGenerationStatus.READY,
+                        storage_type=StorageType.LOCAL,
+                        storage_ref=storage_uri,
+                        quality_score=0.95,
+                        metadata={"scope": "full_video", "entries": len(entries)},
+                    )
+                )
+            _logger.info(
+                "combined_subtitle_uploaded",
+                project_id=str(project.id),
+                storage_uri=storage_uri,
+            )
+            return storage_uri
+        except Exception as exc:
+            _logger.warning(
+                "combined_subtitle_upload_failed",
+                project_id=str(project.id),
+                error=str(exc),
+            )
     return combined_path
+
+
+async def _probe_media_duration_seconds(path: str) -> float | None:
+    """Return the duration of a media file in seconds via ffprobe.
+
+    Returns ``None`` when the file is missing or ffprobe fails.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            path,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await proc.communicate()
+        if proc.returncode == 0:
+            return round(float(out.decode().strip()), 3)
+    except Exception as exc:
+        _logger.debug("media_duration_probe_failed", path=path, error=str(exc))
+    return None
 
 
 async def _measure_audio_duration_seconds(audio: bytes) -> float | None:
@@ -2160,11 +2324,9 @@ async def _create_step_output(
                     )
                     visual = "ai_image"
             else:
-                # Research flow: free stock media only — paid generation
-                # providers (Veo/Kling/Imagen) are never used here.
-                visual = (
-                    "stock_video" if visual in _STOCK_VIDEO_TYPES else "stock_image"
-                )
+                # Research flow: stock VIDEO only — paid generation providers
+                # (Veo/Kling/Imagen) and stock/AI images are never used here.
+                visual = "stock_video"
             try:
                 if is_direct and (veo_enabled or kling_enabled):
                     try:
@@ -2198,15 +2360,41 @@ async def _create_step_output(
                             "stock_video_provider_missing",
                             scene_number=sp.scene_number,
                         )
-                        visual = "stock_image"  # fall back to a still image
+                        generation_errors.append(
+                            {
+                                "scene_number": sp.scene_number,
+                                "error": "stock_video provider not configured",
+                            }
+                        )
+                        continue
                     else:
                         vw, vh = _target_dimensions(workflow_state)
-                        video_bytes = await provider.generate_video(
-                            prompt,
-                            duration_seconds=sp.duration_seconds or 5.0,
-                            width=vw,
-                            height=vh,
-                        )
+                        stock_trace_id = _langfuse_trace_id(workflow_state)
+                        try:
+                            video_bytes = await provider.generate_video(
+                                prompt,
+                                duration_seconds=sp.duration_seconds or 5.0,
+                                width=vw,
+                                height=vh,
+                                trace_id=stock_trace_id,
+                            )
+                        except Exception:
+                            # Stock searches are literal — a long visual
+                            # description often finds nothing. Retry once
+                            # with a short generic query before giving up.
+                            short_prompt = " ".join(prompt.split()[:8])
+                            _logger.info(
+                                "stock_video_retry_short_query",
+                                scene_number=sp.scene_number,
+                                query=short_prompt,
+                            )
+                            video_bytes = await provider.generate_video(
+                                short_prompt,
+                                duration_seconds=sp.duration_seconds or 5.0,
+                                width=vw,
+                                height=vh,
+                                trace_id=stock_trace_id,
+                            )
                         storage_path = f"projects/{project.id}/videos/scene_{sp.scene_number}.mp4"
                         storage_uri = await container.storage_gateway.upload(
                             video_bytes, storage_path, content_type="video/mp4"
@@ -2731,9 +2919,11 @@ async def _create_step_output(
             # YouTube upload or external players) instead of being
             # burned into the video.
             try:
-                await _combine_scene_subtitles(
-                    container, project, workflow_id, scenes
+                subtitle_uri = await _combine_scene_subtitles(
+                    container, project, workflow_id, scenes, service=service
                 )
+                if subtitle_uri:
+                    workflow_state.metadata.custom["subtitle_srt_uri"] = subtitle_uri
             except Exception as sub_exc:
                 _logger.warning(
                     "combined_subtitle_failed",
